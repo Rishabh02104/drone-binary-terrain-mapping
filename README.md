@@ -1,34 +1,73 @@
-# 🛸 Drone-Based Terrain Mapping & Infrastructure Analysis Pipeline
+<div align="center">
 
-[![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org)
-[![Streamlit](https://img.shields.io/badge/Streamlit-1.40.0-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white)](https://streamlit.io)
-[![OpenCV](https://img.shields.io/badge/OpenCV-4.x-5C3EE8?style=for-the-badge&logo=opencv&logoColor=white)](https://opencv.org)
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:FF6B35,100:080808&height=180&section=header&text=DRONE%20MAPPING&fontSize=50&fontColor=FF6B35&fontAlignY=55&animation=fadeIn&desc=TERRAIN+MAPPING++INFRASTRUCTURE+ANALYSIS+PIPELINE&descSize=11&descAlignY=78&descColor=ffffff" />
 
-An advanced drone-based aerial imaging pipeline designed to segment, classify, and mathematically analyze road networks and land coverage from high-resolution UAV imagery. Features dual architectures (**Patch-CNN** for land coverage and **U-Net** for semantic segmentation), dynamic metric estimation (curved skeleton lengths and local width profiles), a live **Streamlit** dashboard with interactive manual mask annotators, and geoprojected **GIS / GeoJSON** exporters.
+<p align="center">
+  <img src="https://readme-typing-svg.demolab.com?font=Space+Mono&size=18&duration=3000&pause=800&color=FF6B35&center=true&vCenter=true&width=600&lines=UAV+Aerial+Imagery+Segmentation;Dual+Engines:+U-Net+%26+Patch-CNN;Euclidean+Distance+Transform+Widths;GeoJSON+GIS+Spatial+Projection" alt="Typing SVG" />
+</p>
 
----
+<img src="https://komarev.com/ghpvc/?username=Rishabh02104-dronemapping&color=FF6B35&style=for-the-badge&label=SPATIAL+ACCESS" />
+<img src="https://img.shields.io/badge/STATUS-COMPLETE-00ff41?style=for-the-badge&logo=statuspage&logoColor=black" />
+<img src="https://img.shields.io/badge/VERSION-v1.0.0-00E5FF?style=for-the-badge&logo=semver&logoColor=white" />
 
-## 🚀 Key Features
+<br/><br/>
 
-*   **Dual Segmentation Engines**:
-    *   **U-Net Semantic Segmentation**: Dense pixel-level classification with combined Dice-BCE loss for smooth, continuous road boundaries.
-    *   **Patch-based CNN**: Sliding window classifier optimized for multi-class terrain mapping.
-*   **Dynamic Geometric Analytics**:
-    *   **Curved Length Tracing**: Centerline extraction via topological skeletonization (`scikit-image`).
-    *   **Perpendicular Width Profiles**: Continuous local width calculations using Euclidean Distance Transform (EDT) along the skeleton.
-*   **Interactive Web Dashboard**:
-    *   Parameters sidebar (altitude, camera field of view, thresholding).
-    *   **Manual Annotation Canvas**: Freehand paint correction tool that saves labels directly to the training set.
-    *   Interactive class distribution graphs and visual layers toggler.
-*   **GIS / GeoJSON Exporter**:
-    *   Converts pixel centerlines and bounding polygons into real-world geographic coordinates using drone metadata (GPS center, flight heading).
-*   **Multi-Class Land Coverage**:
-    *   9-category mapping: *Buildings, Cemented Road, Paver Path, Grass Ground, Non-Road, Road, Sand Path, Vegetations, Solar Panels*.
+<a href="https://github.com/Rishabh02104/drone-binary-terrain-mapping"><img src="https://img.shields.io/badge/🌐_REPOSITORY-000000?style=for-the-badge&logo=github&logoColor=FF6B35" /></a>
+
+</div>
+
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
 
 ---
 
-## 📐 Mathematical Formulation
+## ⚙️ SYSTEM SPECIFICATIONS
+
+**Drone-Based Terrain Mapping & Infrastructure Analysis Pipeline** is an advanced drone-based aerial imaging pipeline designed to segment, classify, and mathematically analyze road networks and land coverage from high-resolution UAV imagery. Features dual architectures (**Patch-CNN** for land coverage and **U-Net** for semantic segmentation), dynamic metric estimation (curved skeleton lengths and local width profiles), a live **Streamlit** dashboard with interactive manual mask annotators, and geoprojected **GIS / GeoJSON** exporters.
+
+<div align="center">
+
+| PARAMETER | DESCRIPTION / VALUE |
+|:---|:---|
+| 🛸 **SYSTEM TYPE** | Computer Vision Terrain Mapping & Infrastructure Analysis Pipeline |
+| 🧠 **NEURAL CORES** | U-Net Semantic Segmentation Core + Patch-based CNN Classifier |
+| 📐 **ANALYTICS ENGINE** | Topological skeletonization + Euclidean Distance Transform road width |
+| 💻 **WORK AREA** | Streamlit interactive web dashboard + Manual canvas labeling annotator |
+| 🗺️ **GIS INTEGRATION** | Dynamic geographic geo-projection (GPS heading/pitch calibration) |
+| 📊 **LAND CATEGORIES** | 9-category terrain classifications mapping |
+
+</div>
+
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
+
+---
+
+## 🛠️ SUBSYSTEM TECHNOLOGY MATRIX
+
+<div align="center">
+
+**`[ PYTHON CORE ]`**
+
+<img src="https://skillicons.dev/icons?i=python&theme=dark" />
+
+**`[ COMPUTER VISION & MACHINE LEARNING ]`**
+
+<img src="https://skillicons.dev/icons?i=pytorch,opencv&theme=dark" />
+<br/>
+<img src="https://img.shields.io/badge/Scikit--Image-888888?style=for-the-badge" />
+<img src="https://img.shields.io/badge/Numpy-013243?style=for-the-badge&logo=numpy&logoColor=white" />
+
+**`[ WORKSPACE & DATA ]`**
+
+<img src="https://img.shields.io/badge/Streamlit-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white" />
+<img src="https://img.shields.io/badge/GeoJSON-00C7B7?style=for-the-badge&logo=geojson&logoColor=white" />
+
+</div>
+
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
+
+---
+
+## 📐 MATHEMATICAL FORMULATION
 
 ### 1. Geometric Spatial Projection
 Ground distance representation per pixel is calculated using the drone's altitude and the camera's field of view (FOV):
@@ -54,11 +93,13 @@ The U-Net semantic segmentation network is trained by minimizing the sum of Bina
 
 $$\mathcal{L}_{\text{Dice-BCE}} = -\frac{1}{N}\sum_{i=1}^N \left[ y_i \log(p_i) + (1-y_i)\log(1-p_i) \right] + \left( 1 - \frac{2 \sum_i p_i y_i + 1}{\sum_i p_i + \sum_i y_i + 1} \right)$$
 
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
+
 ---
 
-## 📂 Project Structure
+## 📂 CODEBASE STRUCTURE
 
-```bash
+```
 ├── app.py                      # Streamlit interactive web dashboard
 ├── surface_map.py              # Core geometry, skeletonization & model inference logic
 ├── train_unet.py               # U-Net architecture, custom dataset loader & training loop
@@ -74,48 +115,40 @@ $$\mathcal{L}_{\text{Dice-BCE}} = -\frac{1}{N}\sum_{i=1}^N \left[ y_i \log(p_i) 
 └── requirements.txt            # Python dependencies list
 ```
 
----
-
-## 💻 Installation & Setup
-
-1.  **Clone the Repository**:
-    ```bash
-    git clone https://github.com/Rishabh02104/drone-binary-terrain-mapping.git
-    cd drone-binary-terrain-mapping
-    ```
-
-2.  **Install Dependencies**:
-    Make sure you have Python 3.11+ installed. Install the pinned dependencies:
-    ```bash
-    pip install -r requirements.txt
-    ```
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
 
 ---
 
-## 🏃 Running the Pipeline
+## 💻 INSTALLATION & RUNNING
 
-### 1. Launch the Live Streamlit Dashboard
-The web app includes the live manual annotator canvas, GeoJSON export, and real-time metric visualizer:
+### 1. Installation
+```bash
+# Clone repository
+git clone https://github.com/Rishabh02104/drone-binary-terrain-mapping.git
+cd drone-binary-terrain-mapping
+
+# Install requirements
+pip install -r requirements.txt
+```
+
+### 2. Launch live dashboard
 ```bash
 streamlit run app.py
 ```
 Open your browser and navigate to `http://localhost:8501`.
 
-### 2. Run Comparative Evaluation (CLI)
+### 3. Run comparative evaluation (CLI)
 Compare results between Patch-CNN and U-Net models on the test image:
 ```bash
 python evaluate_test_image.py
 ```
 
-### 3. Bootstrapping Baseline Masks
-If you add raw images to `segmentation_dataset/Images/` and want to pre-generate baseline binary masks using the Patch-CNN classifier:
-```bash
-python generate_masks.py
-```
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
 
 ---
 
-## 📊 Quantitative Metrics Example
+## 📊 QUANTITATIVE MODEL PERFORMANCE
+
 *Measured on test crop at 80m altitude:*
 
 | Model Metric | Patch-based CNN | U-Net Segmentation |
@@ -124,3 +157,22 @@ python generate_masks.py
 | **Average Road Width** | $25.12\text{ m}$ | **$23.57\text{ m}$** *(Smooth edges)* |
 | **Total Road Area** | $664.63\text{ m}^2$ | **$1573.59\text{ m}^2$** |
 | **Visual Quality** | Blocky/Noisy | **Pixel-Perfect Contour** |
+
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
+
+---
+
+## 📬 SYSTEM CORE CONNECTION
+
+```bash
+╔══════════════════════════════════════════════════════════════════╗
+║  [session_id]  :: rishavendrasharma9353@gmail.com               ║
+║  [port]        :: 8501 — Streamlit UI dashboard                 ║
+║  [stack]       :: Python · PyTorch · Streamlit · OpenCV         ║
+║  [uptime]      :: building since 2022 — no signs of stopping    ║
+║  [last_commit] :: metrics/euclidean-distance-transform-widths   ║
+║  [status]      :: OPEN TO SDE-1 ROLES — immediate joiner        ║
+╚══════════════════════════════════════════════════════════════════╝
+```
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:080808,100:FF6B35&height=100&section=footer" />
