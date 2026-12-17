@@ -72,14 +72,20 @@
 ### 1. Geometric Spatial Projection
 Ground distance representation per pixel is calculated using the drone's altitude and the camera's field of view (FOV):
 
-$$\text{Ground Footprint Width } (W_{\text{ground}}) = 2 \times H \times \tan\left(\frac{\text{FOV}_{\text{diagonal}}}{2}\right) \times \cos(\theta_{\text{aspect}})$$
+$$\text{Ground Footprint Width } (W_{\text{ground}}) = 2 \times H \times \tan\left(\frac{\text{FOV}_{\text{horizontal}}}{2}\right)$$
 
 $$\text{Meters Per Pixel Scale } (S) = \frac{W_{\text{ground}}}{W_{\text{image}}}$$
 
 Where:
 *   $H$ is the drone's flight altitude above ground level (e.g., $80\text{ m}$).
-*   $\text{FOV}$ is the diagonal camera Field of View (e.g., $84^\circ$).
+*   $\text{FOV}$ is the horizontal camera Field of View (e.g., $84^\circ$).
 *   $W_{\text{image}}$ is the image width in pixels.
+
+The altitude calculation assumes a downward-facing camera and flat ground. The default flight parameters are examples, not measured telemetry. Satellite maps use the supplied meters per pixel. Known-width calibration is optional and makes the resulting width dependent on that reference.
+
+Road length sums connected skeleton edges, not gaps between roads. Each branch or loop exports as its own GeoJSON LineString. Area counts foreground pixels after mask cleanup, multiplied by the square of the scale. Bounding boxes are not road polygons.
+
+Run `python -m unittest test_geometry test_tiled_inference` for synthetic geometry and image alignment checks. The bundled Auroville scene also appears in the training directory: mask agreement there is not a held-out accuracy estimate. OpenStreetMap comparison samples roads in the shared footprint; disagreement may reflect alignment, incomplete map data or segmentation errors.
 
 ### 2. Centerline Width EDT Measurement
 For every coordinate $(x, y)$ along the road's skeleton (centerline):

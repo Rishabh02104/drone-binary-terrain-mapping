@@ -15,6 +15,7 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
+    os.makedirs("outputs", exist_ok=True)
     image = cv2.imread("images/test_image.jpg")
     if image is None:
         print("Error: Could not load images/test_image.jpg")
@@ -27,7 +28,7 @@ def main():
         cnn_model.eval()
         mask, metrics, _, _, blended, _ = process_image_patch_cnn(
             image, cnn_model, device,
-            drone_height=80, fov_deg=84, use_calibration=True, known_road_width=25
+            drone_height=80, fov_deg=84, use_calibration=False
         )
         cv2.imwrite("outputs/eval_patch_cnn.jpg", blended)
         print("Patch CNN Metrics:")
@@ -42,7 +43,7 @@ def main():
         unet_model.eval()
         mask_u, metrics_u, _, _, blended_u, _ = process_image_unet(
             image, unet_model, device,
-            drone_height=80, fov_deg=84, use_calibration=True, known_road_width=25
+            drone_height=80, fov_deg=84, use_calibration=False
         )
         cv2.imwrite("outputs/eval_unet.jpg", blended_u)
         print("U-Net Metrics:")

@@ -5,7 +5,7 @@ import json
 import numpy as np
 from PIL import Image
 from train_unet import UNet
-from surface_map import extract_metrics_and_visuals, trace_skeleton
+from surface_map import extract_metrics_and_visuals, skeleton_paths, path_length
 
 # Helper function to project pixel coordinate to GPS
 def pixel_to_gps(x, y, w, h, lat_c, lon_c, heading_deg, meters_per_pixel):
@@ -23,157 +23,77 @@ def pixel_to_gps(x, y, w, h, lat_c, lon_c, heading_deg, meters_per_pixel):
     
     return lat_c + d_lat, lon_c + d_lon
 
-# Custom tiled inference engine
-# Custom tiled inference engine
-def run_tiled_inference(image_or_path, model, device, tile_size=256, overlap=32, batch_size=16):
-    is_path = isinstance(image_or_path, str)
-    
-    if is_path:
-        # Lazy load using PIL (doesn't load pixel data into RAM immediately)
-        img = Image.open(image_or_path)
-        w, h = img.size
-    else:
-        # Image is a numpy array (BGR from OpenCV)
-        h, w, _ = image_or_path.shape
-        img = Image.fromarray(cv2.cvtColor(image_or_path, cv2.COLOR_BGR2RGB))
-        
+def run_tiled_inference(image_or_path, model, device, tile_size=256, overlap=32,
+                        batch_size=8, road_threshold=0.5):
     stride = tile_size - 2 * overlap
-    
-    # Calculate number of tiles needed in each dimension
-    num_tiles_y = max(1, int(np.ceil((h - tile_size) / stride)) + 1)
-    num_tiles_x = max(1, int(np.ceil((w - tile_size) / stride)) + 1)
-    
-    # Calculate target padded dimensions
-    target_padded_h = (num_tiles_y - 1) * stride + tile_size
-    target_padded_w = (num_tiles_x - 1) * stride + tile_size
-    
-    # Create padded mask of size equal to target padded dimensions
-    padded_mask = np.zeros((target_padded_h, target_padded_w), dtype=np.float32)
-    
-    tiles = []
-    positions = []
-    
-    # Extract tiles using PIL crop (automatically handles padding on borders)
-    for row in range(num_tiles_y):
-        y_pad = row * stride
-        y_start = y_pad - overlap
-        y_end = y_start + tile_size
-        
-        for col in range(num_tiles_x):
-            x_pad = col * stride
-            x_start = x_pad - overlap
-            x_end = x_start + tile_size
-            
-            # Crop tile (PIL handles negative coordinates by padding with black/0)
-            tile = img.crop((x_start, y_start, x_end, y_end))
-            tile_np = np.array(tile)
-            
-            # Ensure shape is 3D RGB (H, W, 3)
-            if len(tile_np.shape) == 2:
-                tile_np = np.stack([tile_np] * 3, axis=-1)
-            elif tile_np.shape[2] == 4:
-                tile_np = tile_np[:, :, :3]
-                
-            tiles.append(tile_np)
-            positions.append((y_pad, x_pad))
-            
-    print(f"Extracted {len(tiles)} tiles of size {tile_size}x{tile_size} for sliding window inference.")
-    
-    # Process in batches
-    for i in range(0, len(tiles), batch_size):
-        batch_tiles = tiles[i:i+batch_size]
-        batch_pos = positions[i:i+batch_size]
-        
-        tensor_list = []
-        for t in batch_tiles:
-            # t is in RGB (from PIL), convert to FloatTensor
-            t_tensor = torch.from_numpy(t).permute(2, 0, 1).float() / 255.0
-            tensor_list.append(t_tensor)
-            
-        tensor_batch = torch.stack(tensor_list).to(device)
-        
-        with torch.no_grad():
-            outputs = model(tensor_batch)
-            probs = torch.sigmoid(outputs).squeeze(1).cpu().numpy()
-            
-        if len(probs.shape) == 2:
-            probs = np.expand_dims(probs, axis=0)
-            
-        # Paste predictions back (inner stride area only)
-        for idx, (y_pad, x_pad) in enumerate(batch_pos):
-            inner_prob = probs[idx, overlap : tile_size-overlap, overlap : tile_size-overlap]
-            padded_mask[y_pad : y_pad+stride, x_pad : x_pad+stride] = inner_prob
-            
-    # Crop back to the original image dimensions
-    final_prob = padded_mask[0:h, 0:w]
-    road_mask = (final_prob > 0.5).astype(np.uint8) * 255
-    return road_mask
+    if overlap < 0 or stride <= 0 or batch_size <= 0 or not 0 <= road_threshold <= 1:
+        raise ValueError("Invalid tile size, overlap, batch size or threshold")
+
+    if isinstance(image_or_path, (str, os.PathLike)):
+        image = Image.open(image_or_path)
+    else:
+        image = Image.fromarray(cv2.cvtColor(image_or_path, cv2.COLOR_BGR2RGB))
+
+    with image, torch.inference_mode():
+        w, h = image.size
+        mask = np.zeros((h, w), dtype=np.uint8)
+        tiles, positions = [], []
+        for y in range(0, h, stride):
+            for x in range(0, w, stride):
+                box = (x-overlap, y-overlap, x+stride+overlap, y+stride+overlap)
+                tiles.append(np.asarray(image.crop(box).convert("RGB")))
+                positions.append((y, x))
+                if len(tiles) < batch_size and (y+stride < h or x+stride < w):
+                    continue
+                inputs = torch.from_numpy(np.stack(tiles)).permute(0, 3, 1, 2)
+                predictions = model(inputs.to(device).float() / 255).sigmoid().squeeze(1)
+                for (row, col), prob in zip(positions, predictions.cpu().numpy()):
+                    # Discard context on both sides and clip the last tile to the image.
+                    target = mask[row:row+stride, col:col+stride]
+                    rh, rw = target.shape
+                    target[:] = (prob[overlap:overlap+rh, overlap:overlap+rw] > road_threshold) * 255
+                tiles.clear()
+                positions.clear()
+        return mask
 
 
 # Export predicted coordinates to standard GeoJSON
-def export_prediction_geojson(skeleton, road_mask, metrics, lat, lon, heading, meters_per_pixel, output_file):
+def export_prediction_geojson(skeleton, road_mask, metrics, lat, lon, heading, meters_per_pixel, output_file=None):
     h, w = road_mask.shape
-    ordered_pts = trace_skeleton(skeleton)
-    
-    # Sample centerline points to keep file sizes clean
-    sample_step = 10
-    sampled_pts = ordered_pts[::sample_step]
-    if ordered_pts and ordered_pts[-1] not in sampled_pts:
-        sampled_pts.append(ordered_pts[-1])
-        
-    gps_centerline = []
-    for y, x in sampled_pts:
-        lat_pt, lon_pt = pixel_to_gps(x, y, w, h, lat, lon, heading, meters_per_pixel)
-        gps_centerline.append([lon_pt, lat_pt])
-        
-    # Extract Bounding Box
-    contours, _ = cv2.findContours(road_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    gps_bbox = []
-    if len(contours) > 0:
-        largest_contour = max(contours, key=cv2.contourArea)
-        rect = cv2.minAreaRect(largest_contour)
-        box = cv2.boxPoints(rect)
-        box = np.intp(box)
-        for pt in box:
-            lat_pt, lon_pt = pixel_to_gps(pt[0], pt[1], w, h, lat, lon, heading, meters_per_pixel)
-            gps_bbox.append([lon_pt, lat_pt])
-        if len(gps_bbox) > 0:
-            gps_bbox.append(gps_bbox[0]) # close polygon
-            
+    if not (-90 < lat < 90 and -180 <= lon <= 180 and np.isfinite(heading)):
+        raise ValueError("Invalid map coordinates or heading")
+    if not np.isfinite(meters_per_pixel) or meters_per_pixel <= 0:
+        raise ValueError("Invalid map scale")
+
+    def project(x, y):
+        return list(reversed(pixel_to_gps(x, y, w, h, lat, lon, heading, meters_per_pixel)))
+
     features = []
-    if len(gps_centerline) > 1:
+    for path in skeleton_paths(skeleton):
         features.append({
             "type": "Feature",
-            "geometry": {
-                "type": "LineString",
-                "coordinates": gps_centerline
-            },
-            "properties": {
-                "feature_type": "road_centerline",
-                "length_m": metrics["length_m"],
-                "avg_width_m": metrics["avg_width_m"],
-                "min_width_m": metrics["min_width_m"],
-                "max_width_m": metrics["max_width_m"]
-            }
+            "geometry": {"type": "LineString", "coordinates": [project(x,y) for y,x in path]},
+            "properties": {"feature_type": "road_centerline",
+                           "length_m": path_length(path) * meters_per_pixel},
         })
-        
-    if len(gps_bbox) > 1:
+
+    contours, _ = cv2.findContours(road_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        rect = cv2.minAreaRect(contour)
+        if min(rect[1]) <= 0:
+            continue
+        ring = [project(float(x), float(y)) for x,y in cv2.boxPoints(rect)]
         features.append({
             "type": "Feature",
-            "geometry": {
-                "type": "Polygon",
-                "coordinates": [gps_bbox]
-            },
-            "properties": {
-                "feature_type": "road_bounding_box",
-                "area_m2": metrics["area_m2"],
-                "coverage_percent": metrics["coverage_percent"]
-            }
+            "geometry": {"type": "Polygon", "coordinates": [ring + [ring[0]]]},
+            "properties": {"feature_type": "road_bounding_box"},
         })
-        
+
     geojson_data = {
         "type": "FeatureCollection",
         "metadata": {
+            "metrics": metrics,
+            "image_size_px": [w, h],
             "center_lat": lat,
             "center_lon": lon,
             "heading_deg": heading,
@@ -182,7 +102,9 @@ def export_prediction_geojson(skeleton, road_mask, metrics, lat, lon, heading, m
         "features": features
     }
     
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    if output_file is None:
+        return geojson_data
+    os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
     with open(output_file, "w") as f:
         json.dump(geojson_data, f, indent=2)
     print(f"Exported prediction road geometries to {output_file}.")
@@ -209,31 +131,12 @@ def process_large_image(image_path, model_path, lat, lon, heading, meters_per_pi
     # Run sliding window
     road_mask = run_tiled_inference(image, model, device, tile_size=256, overlap=32)
     
-    # Compute metrics & overlays using calibrated projection parameters
-    # known_road_width and meters_per_pixel will be derived from metadata
-    h, w, _ = image.shape
-    
-    # Calibrate meters_per_pixel based on inputs
-    # If the user sets meters_per_pixel directly, we use it. Otherwise, we calculate from height & fov
-    # Let's run extract_metrics_and_visuals
-    # In surface_map.py, extract_metrics_and_visuals accepts height and fov_deg
-    # We will pass dummy values and scale metrics manually using our meters_per_pixel
-    # surface_map metrics are scaled by meters_per_pixel = Ground Width / Image Width
-    # We will extract metrics using surface_map function:
-    # let's calculate height & fov to match the target meters_per_pixel:
-    # meters_per_pixel = (2 * height * tan(fov/2)) / image_width
-    # We can just compute a height that satisfies the desired meters_per_pixel for an 84-degree FOV:
-    fov_deg = 84.0
-    fov_rad = np.radians(fov_deg)
-    height = (meters_per_pixel * w) / (2 * np.tan(fov_rad / 2))
-    
-    # Run core geometric metric extractor
-    _, metrics, skeleton, _, blended, combined_view = extract_metrics_and_visuals(
-        image, road_mask, drone_height=height, fov_deg=fov_deg, use_calibration=False
+    road_mask, metrics, skeleton, _, _, combined_view = extract_metrics_and_visuals(
+        image, road_mask, map_scale=meters_per_pixel
     )
-    
-    # Save outputs
-    cv2.imwrite(output_mask_path, combined_view)
+    os.makedirs(os.path.dirname(output_mask_path) or ".", exist_ok=True)
+    if not cv2.imwrite(output_mask_path, combined_view):
+        raise OSError(f"Could not write {output_mask_path}")
     print(f"Saved visualization output to {output_mask_path}.")
     
     # Export georeferenced GeoJSON

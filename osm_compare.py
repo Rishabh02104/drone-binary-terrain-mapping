@@ -3,6 +3,7 @@ import json
 import urllib.request
 import urllib.parse
 import numpy as np
+from scipy.spatial import cKDTree
 
 # Bounding box calculation based on center coordinate and radius in km
 def get_bbox(lat, lon, radius_km=1.5):
@@ -122,7 +123,7 @@ def fetch_osm_roads(lat, lon, radius_km=1.5, output_file="outputs/osm_roads.geoj
         "features": features
     }
     
-    os.makedirs(os.path.dirname(output_file), exist_ok=True)
+    os.makedirs(os.path.dirname(output_file) or ".", exist_ok=True)
     with open(output_file, "w") as f:
         json.dump(geojson, f, indent=2)
         
@@ -142,104 +143,65 @@ def project_coords(coords, ref_lat, ref_lon):
         
     return np.array(projected)
 
-# Find minimum distance from a point to a line segment AB
-def point_to_segment_distance(p, a, b):
-    ab = b - a
-    ap = p - a
-    ab_len_sq = np.sum(ab**2)
-    
-    if ab_len_sq == 0:
-        return np.sqrt(np.sum(ap**2))
-        
-    # Project point onto segment (t is the projection ratio, clamped to [0, 1])
-    t = max(0, min(1, np.dot(ap, ab) / ab_len_sq))
-    projection = a + t * ab
-    return np.sqrt(np.sum((p - projection)**2))
-
-# Compute distance from point to a set of LineStrings
-def point_to_geojson_distance(p, lines_projected):
-    min_dist = float('inf')
-    for line in lines_projected:
-        if len(line) < 2:
+def sample_roads(data, lat, lon, spacing):
+    """Uniform samples avoid weighting a road by the number of stored vertices."""
+    samples = []
+    for feature in data["features"]:
+        geometry = feature["geometry"]
+        if geometry["type"] != "LineString" or len(geometry["coordinates"]) < 2:
             continue
-        for i in range(len(line) - 1):
-            dist = point_to_segment_distance(p, line[i], line[i+1])
-            if dist < min_dist:
-                min_dist = dist
-    return min_dist
+        xy = project_coords(geometry["coordinates"], lat, lon)
+        distances = np.r_[0, np.linalg.norm(np.diff(xy, axis=0), axis=1).cumsum()]
+        if not distances[-1]:
+            continue
+        offsets = np.linspace(0, distances[-1], int(np.ceil(distances[-1] / spacing)) + 1)
+        samples.append(np.column_stack([np.interp(offsets, distances, axis) for axis in xy.T]))
+    return np.vstack(samples) if samples else np.empty((0, 2))
 
-# Evaluate prediction against OSM road network
+
 def evaluate_predictions(predicted_geojson_path, osm_geojson_path, distance_threshold_m=15.0):
+    if not np.isfinite(distance_threshold_m) or distance_threshold_m <= 0:
+        raise ValueError("Distance threshold must be positive")
     if not os.path.exists(predicted_geojson_path) or not os.path.exists(osm_geojson_path):
-        print("Error: Files not found for comparison.")
         return None
-        
-    with open(predicted_geojson_path, "r") as f:
-        pred_data = json.load(f)
-    with open(osm_geojson_path, "r") as f:
-        osm_data = json.load(f)
-        
-    ref_lat = osm_data["metadata"]["center_lat"]
-    ref_lon = osm_data["metadata"]["center_lon"]
-    
-    # Extract prediction centerline points
-    pred_pts = []
-    for feature in pred_data.get("features", []):
-        if feature["properties"].get("feature_type") == "road_centerline":
-            pred_pts.extend(feature["geometry"]["coordinates"])
-            
-    if not pred_pts:
-        print("No predicted road centerline found in prediction file.")
+    with open(predicted_geojson_path) as f:
+        prediction = json.load(f)
+    with open(osm_geojson_path) as f:
+        reference = json.load(f)
+
+    meta = prediction["metadata"]
+    lat, lon = meta["center_lat"], meta["center_lon"]
+    spacing = min(3.0, distance_threshold_m / 4)
+    pred = sample_roads(prediction, lat, lon, spacing)
+    osm = sample_roads(reference, lat, lon, spacing)
+    if "image_size_px" in meta:
+        angle = np.radians(meta["heading_deg"])
+        axes = np.array([[np.cos(angle), np.sin(angle)], [-np.sin(angle), np.cos(angle)]])
+        extent = np.array(meta["image_size_px"]) * meta["scale_m_per_px"] / 2
+        osm = osm[(np.abs(osm @ axes) <= extent + 1e-6).all(axis=1)]
+    bbox = reference.get("metadata", {}).get("bbox")
+    if bbox:
+        low, high = project_coords([(bbox["min_lon"], bbox["min_lat"]),
+                                    (bbox["max_lon"], bbox["max_lat"])], lat, lon)
+        pred = pred[((pred >= low) & (pred <= high)).all(axis=1)]
+        osm = osm[((osm >= low) & (osm <= high)).all(axis=1)]
+    if not len(osm):
         return None
-        
-    # Extract OSM roads as lines
-    osm_lines = []
-    osm_nodes = []
-    for feature in osm_data.get("features", []):
-        coords = feature["geometry"]["coordinates"]
-        osm_lines.append(coords)
-        osm_nodes.extend(coords)
-        
-    if not osm_lines:
-        print("No roads found in OSM file.")
-        return None
-        
-    # Project points to local meters
-    pred_pts_m = project_coords(pred_pts, ref_lat, ref_lon)
-    osm_lines_m = [project_coords(line, ref_lat, ref_lon) for line in osm_lines]
-    osm_nodes_m = project_coords(osm_nodes, ref_lat, ref_lon)
-    
-    print(f"Comparing {len(pred_pts)} predicted points against {len(osm_lines)} OSM road segments...")
-    
-    # Calculate Precision: fraction of predicted points near an OSM road
-    matched_pred = 0
-    for p in pred_pts_m:
-        dist = point_to_geojson_distance(p, osm_lines_m)
-        if dist <= distance_threshold_m:
-            matched_pred += 1
-            
-    precision = matched_pred / len(pred_pts) if pred_pts else 0
-    
-    # Calculate Recall: fraction of OSM nodes near a predicted centerline point
-    matched_osm = 0
-    for o in osm_nodes_m:
-        # Distance to closest predicted point
-        dists = np.sqrt(np.sum((pred_pts_m - o)**2, axis=1))
-        if len(dists) > 0 and np.min(dists) <= distance_threshold_m:
-            matched_osm += 1
-            
-    recall = matched_osm / len(osm_nodes) if osm_nodes else 0
-    f1_score = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0
-    
+
+    matched_pred = int((cKDTree(osm).query(pred)[0] <= distance_threshold_m).sum())
+    matched_osm = int((cKDTree(pred).query(osm)[0] <= distance_threshold_m).sum())
+    precision = matched_pred / len(pred) if len(pred) else 0.0
+    recall = matched_osm / len(osm)
+    f1_score = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     metrics = {
         "precision": precision,
         "recall": recall,
         "f1_score": f1_score,
-        "total_predicted_coords": len(pred_pts),
-        "total_osm_coords": len(osm_nodes),
+        "total_predicted_coords": len(pred),
+        "total_osm_coords": len(osm),
         "matched_prediction_coords": matched_pred,
         "matched_osm_coords": matched_osm,
-        "new_road_candidates": len(pred_pts) - matched_pred
+        "new_road_candidates": len(pred) - matched_pred
     }
     
     return metrics
@@ -268,5 +230,5 @@ if __name__ == "__main__":
             print(f"Map Overlay Recall:    {results['recall']*100:.2f}% (OSM road coverage)")
             print(f"F1-Score:              {results['f1_score']:.4f}")
             print("-"*40)
-            print(f"Detected New/Unmapped Road Coordinates: {results['new_road_candidates']}")
+            print(f"Unmatched prediction samples: {results['new_road_candidates']}")
             print("="*40)

@@ -56,17 +56,22 @@ def get_auroville_satellite_map(lat=12.006900, lon=79.810500, zoom=17, grid_size
                 arr = np.asarray(bytearray(img_data), dtype=np.uint8)
                 tile_img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
                 
-                if tile_img is not None:
+                if tile_img is not None and tile_img.shape[:2] == (tile_pixels, tile_pixels):
                     # Paste into stitched container
                     stitched_image[row*tile_pixels:(row+1)*tile_pixels, col*tile_pixels:(col+1)*tile_pixels] = tile_img
                 else:
                     print(f"Warning: Failed to decode tile X={x_tile}, Y={y_tile}")
+                    return False
             except Exception as e:
                 print(f"Error downloading tile X={x_tile}, Y={y_tile}: {e}")
                 
+                return False
+
     # Save the stitched map
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    cv2.imwrite(output_path, stitched_image)
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    if not cv2.imwrite(output_path, stitched_image):
+        return False
+    lat, lon = tile_to_latlon(start_x + grid_size / 2, start_y + grid_size / 2, zoom)
     
     # Calculate exact scale (meters per pixel) at this latitude
     r_earth = 6378137.0

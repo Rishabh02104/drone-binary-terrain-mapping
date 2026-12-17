@@ -2,6 +2,8 @@ import streamlit as st
 import cv2
 import numpy as np
 import torch
+import hashlib
+import tempfile
 import os
 import json
 from PIL import Image
@@ -13,11 +15,10 @@ from surface_map import (
     process_image_patch_cnn, 
     process_image_unet, 
     process_image_multiclass,
-    trace_skeleton,
     extract_metrics_and_visuals
 )
 from train_unet import UNet
-from tiled_inference import run_tiled_inference
+from tiled_inference import run_tiled_inference, export_prediction_geojson
 from osm_compare import fetch_osm_roads, evaluate_predictions
 
 
@@ -89,22 +90,6 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# Helper function to project pixel coordinate to GPS using telemetry
-def pixel_to_gps(x, y, w, h, lat_c, lon_c, heading_deg, meters_per_pixel):
-    cx, cy = w / 2.0, h / 2.0
-    dx = (x - cx) * meters_per_pixel
-    dy = (cy - y) * meters_per_pixel  # image y increases downwards
-    
-    rad = np.radians(heading_deg)
-    d_east = dx * np.cos(rad) + dy * np.sin(rad)
-    d_north = -dx * np.sin(rad) + dy * np.cos(rad)
-    
-    r_earth = 6378137.0
-    d_lat = d_north / r_earth * (180.0 / np.pi)
-    d_lon = d_east / (r_earth * np.cos(np.radians(lat_c))) * (180.0 / np.pi)
-    
-    return lat_c + d_lat, lon_c + d_lon
-
 # Cache models
 @st.cache_resource
 def load_models():
@@ -150,19 +135,19 @@ st.sidebar.header("⚙️ Configuration & Inputs")
 
 model_option = st.sidebar.selectbox(
     "Choose Extraction Model",
-    ["Patch-based CNN", "U-Net Semantic Segmentation"]
+    ["U-Net Semantic Segmentation", "Patch-based CNN"]
 )
 
 # Flight parameters
 st.sidebar.subheader("✈️ Flight Telemetry")
 altitude = st.sidebar.slider("Drone Altitude (meters)", 10, 200, 80, step=5)
-fov = st.sidebar.slider("Camera Field of View (deg)", 30, 120, 84)
+fov = st.sidebar.slider("Horizontal Field of View (deg)", 30, 120, 84)
 
 # Threshold and calibration parameters
 st.sidebar.subheader("📐 Calibration & Confidence")
-threshold = st.sidebar.slider("Road Probability Threshold", 0.1, 0.99, 0.65)
-use_calibration = st.sidebar.checkbox("Use Known Road Width Calibration", True)
-known_width = st.sidebar.slider("Known Road Width (meters)", 1.0, 50.0, 25.0, step=0.5)
+threshold = st.sidebar.slider("Road Probability Threshold", 0.1, 0.99, 0.5 if model_option.startswith("U-Net") else 0.65)
+use_calibration = st.sidebar.checkbox("Use Known Road Width Calibration", False)
+known_width = st.sidebar.slider("Known Road Width (meters)", 1.0, 50.0, 25.0, step=0.5, disabled=not use_calibration)
 
 # Tabs
 tab_inf, tab_ann, tab_gis, tab_multi, tab_city = st.tabs([
@@ -196,7 +181,7 @@ def get_loaded_image():
     else:
         uploaded_file = st.file_uploader("Upload Drone Image (JPG/PNG)", type=["jpg", "png", "jpeg"], key="uploaded_file_loader")
         if uploaded_file is not None:
-            file_bytes = np.asarray(bytearray(uploaded_file.read()), dtype=np.uint8)
+            file_bytes = np.asarray(bytearray(uploaded_file.getvalue()), dtype=np.uint8)
             image = cv2.imdecode(file_bytes, 1)
     return image
 
@@ -205,13 +190,27 @@ def get_loaded_image():
 # ======================================
 with tab_inf:
     st.subheader("Image Analysis Pipeline")
+    if model_option == "Patch-based CNN":
+        st.caption("Coarse patch classification includes paved paths. Use U-Net for pixel-level road boundaries.")
     
     col_input, col_run = st.columns([1, 2])
     
     with col_input:
         input_image = get_loaded_image()
+        satellite = st.session_state["src_image_radio"] == "Use Auroville Satellite Map"
+        satellite_meta = None
+        if satellite and os.path.isfile("images/auroville_satellite_metadata.json"):
+            with open("images/auroville_satellite_metadata.json") as f:
+                satellite_meta = json.load(f)
+            st.caption("Satellite scale from map metadata overrides drone settings.")
+        source_key = None if input_image is None else (input_image.shape, hashlib.sha256(input_image).digest())
+        analysis_key = (source_key, model_option, threshold, altitude, fov, use_calibration, known_width)
+        if st.session_state.get("analysis_key") != analysis_key:
+            for key in ("last_metrics", "last_skeleton", "last_road_mask", "geojson_export", "visuals"):
+                st.session_state.pop(key, None)
+            st.session_state["analysis_key"] = analysis_key
         if input_image is not None:
-            st.image(cv2.cvtColor(input_image, cv2.COLOR_BGR2RGB), caption="Source Image", use_column_width=True)
+            st.image(cv2.cvtColor(input_image, cv2.COLOR_BGR2RGB), caption="Source Image", use_container_width=True)
             
     with col_run:
         if input_image is None:
@@ -232,72 +231,89 @@ with tab_inf:
             else:
                 if st.button("🚀 Execute Analysis Pipeline"):
                     with st.spinner("Analyzing image..."):
+                        settings = dict(drone_height=altitude, fov_deg=fov, road_threshold=threshold,
+                                        use_calibration=use_calibration, known_road_width=known_width)
+                        if satellite_meta:
+                            settings["map_scale"] = satellite_meta["meters_per_pixel"]
                         if model_option == "Patch-based CNN":
-                            road_mask, metrics, skeleton, class_blend, blended, combined_view = process_image_patch_cnn(
-                                input_image, active_model, device,
-                                patch_size=56, stride=16, road_threshold=threshold,
-                                drone_height=altitude, fov_deg=fov,
-                                use_calibration=use_calibration, known_road_width=known_width
-                            )
+                            result = process_image_patch_cnn(input_image, active_model, device, **settings)
+                        elif max(input_image.shape[:2]) > 512:
+                            mask = run_tiled_inference(input_image, active_model, device,
+                                                       road_threshold=settings.pop("road_threshold"))
+                            result = extract_metrics_and_visuals(input_image, mask, **settings)
                         else:
-                            road_mask, metrics, skeleton, class_blend, blended, combined_view = process_image_unet(
-                                input_image, active_model, device,
-                                drone_height=altitude, fov_deg=fov,
-                                use_calibration=use_calibration, known_road_width=known_width
-                            )
-                            
+                            result = process_image_unet(input_image, active_model, device, **settings)
+                        road_mask, metrics, skeleton, class_blend, blended, combined_view = result
+
                         # Store in session state for GIS tab
                         st.session_state["last_skeleton"] = skeleton
                         st.session_state["last_road_mask"] = road_mask
                         st.session_state["last_metrics"] = metrics
                         st.session_state["img_shape"] = input_image.shape
                         
-                        # Display metrics
-                        m_col1, m_col2, m_col3 = st.columns(3)
-                        m_col4, m_col5, m_col6 = st.columns(3)
+                        st.session_state["visuals"] = class_blend, blended
+                        st.session_state.pop("geojson_export", None)
+
+                if "last_metrics" in st.session_state:
+                    metrics = st.session_state["last_metrics"]
+                    road_mask = st.session_state["last_road_mask"]
+                    class_blend, blended = st.session_state["visuals"]
+                    if not road_mask.any():
+                        st.warning("No road pixels detected. Check the input, threshold and model.")
+                    elif satellite_meta:
+                        st.caption(f"Map scale: {metrics['meters_per_pixel']:.4f} m/px")
+                    elif use_calibration:
+                        st.caption("Scale estimated from your reference width; width is not an independent measurement.")
+                    else:
+                        st.caption("Estimated from altitude and horizontal FOV assuming a flat surface and a downward-facing camera.")
+                    st.download_button("Download measurements (JSON)", json.dumps(metrics, indent=2),
+                                       "measurements.json", "application/json")
+                    # Display metrics
+                    m_col1, m_col2, m_col3 = st.columns(3)
+                    m_col4, m_col5, m_col6 = st.columns(3)
+
+                    with m_col1:
+                        st.markdown(f'<div class="metric-card"><div class="metric-title">Length</div><div class="metric-value">{round(metrics["length_m"], 2)} m</div></div>', unsafe_allow_html=True)
+                    with m_col2:
+                        st.markdown(f'<div class="metric-card"><div class="metric-title">Average Width</div><div class="metric-value">{round(metrics["avg_width_m"], 2)} m</div></div>', unsafe_allow_html=True)
+                    with m_col3:
+                        st.markdown(f'<div class="metric-card"><div class="metric-title">Minimum Width</div><div class="metric-value">{round(metrics["min_width_m"], 2)} m</div></div>', unsafe_allow_html=True)
+                    with m_col4:
+                        st.markdown(f'<div class="metric-card"><div class="metric-title">Maximum Width</div><div class="metric-value">{round(metrics["max_width_m"], 2)} m</div></div>', unsafe_allow_html=True)
+                    with m_col5:
+                        st.markdown(f'<div class="metric-card"><div class="metric-title">Road Surface Area</div><div class="metric-value">{round(metrics["area_m2"], 2)} m²</div></div>', unsafe_allow_html=True)
+                    with m_col6:
+                        st.markdown(f'<div class="metric-card"><div class="metric-title">Road Coverage</div><div class="metric-value">{round(metrics["coverage_percent"], 2)}%</div></div>', unsafe_allow_html=True)
                         
-                        with m_col1:
-                            st.markdown(f'<div class="metric-card"><div class="metric-title">Length</div><div class="metric-value">{round(metrics["length_m"], 2)} m</div></div>', unsafe_allow_html=True)
-                        with m_col2:
-                            st.markdown(f'<div class="metric-card"><div class="metric-title">Average Width</div><div class="metric-value">{round(metrics["avg_width_m"], 2)} m</div></div>', unsafe_allow_html=True)
-                        with m_col3:
-                            st.markdown(f'<div class="metric-card"><div class="metric-title">Minimum Width</div><div class="metric-value">{round(metrics["min_width_m"], 2)} m</div></div>', unsafe_allow_html=True)
-                        with m_col4:
-                            st.markdown(f'<div class="metric-card"><div class="metric-title">Maximum Width</div><div class="metric-value">{round(metrics["max_width_m"], 2)} m</div></div>', unsafe_allow_html=True)
-                        with m_col5:
-                            st.markdown(f'<div class="metric-card"><div class="metric-title">Road Surface Area</div><div class="metric-value">{round(metrics["area_m2"], 2)} m²</div></div>', unsafe_allow_html=True)
-                        with m_col6:
-                            st.markdown(f'<div class="metric-card"><div class="metric-title">Road Coverage</div><div class="metric-value">{round(metrics["coverage_percent"], 2)}%</div></div>', unsafe_allow_html=True)
-                            
-                        # Visual outputs
-                        st.subheader("Visual Mapping Outputs")
-                        vis_col1, vis_col2 = st.columns(2)
+                    # Visual outputs
+                    st.subheader("Visual Mapping Outputs")
+                    vis_col1, vis_col2 = st.columns(2)
+
+                    with vis_col1:
+                        st.image(cv2.cvtColor(class_blend, cv2.COLOR_BGR2RGB), caption="Terrain Classification Overlay (Red = Road, Green = Non-road)", use_container_width=True)
+                    with vis_col2:
+                        st.image(cv2.cvtColor(blended, cv2.COLOR_BGR2RGB), caption="Final Output (Blue Centerline, Yellow Bounding Box)", use_container_width=True)
                         
-                        with vis_col1:
-                            st.image(cv2.cvtColor(class_blend, cv2.COLOR_BGR2RGB), caption="Terrain Classification Overlay (Red = Road, Green = Non-road)", use_column_width=True)
-                        with vis_col2:
-                            st.image(cv2.cvtColor(blended, cv2.COLOR_BGR2RGB), caption="Final Output (Blue Centerline, Yellow Bounding Box)", use_column_width=True)
-                            
-                        # Downloads
-                        st.subheader("💾 Export Image Data")
-                        down_col1, down_col2 = st.columns(2)
-                        
-                        with down_col1:
-                            _, encoded_mask = cv2.imencode('.png', road_mask)
-                            st.download_button(
-                                label="Download Road Mask (Binary PNG)",
-                                data=encoded_mask.tobytes(),
-                                file_name="road_mask.png",
-                                mime="image/png"
-                            )
-                        with down_col2:
-                            _, encoded_blended = cv2.imencode('.png', blended)
-                            st.download_button(
-                                label="Download Telemetry Annotated Image (PNG)",
-                                data=encoded_blended.tobytes(),
-                                file_name="annotated_output.png",
-                                mime="image/png"
-                            )
+                    # Downloads
+                    st.subheader("💾 Export Image Data")
+                    down_col1, down_col2 = st.columns(2)
+
+                    with down_col1:
+                        _, encoded_mask = cv2.imencode('.png', road_mask)
+                        st.download_button(
+                            label="Download Road Mask (Binary PNG)",
+                            data=encoded_mask.tobytes(),
+                            file_name="road_mask.png",
+                            mime="image/png"
+                        )
+                    with down_col2:
+                        _, encoded_blended = cv2.imencode('.png', blended)
+                        st.download_button(
+                            label="Download Telemetry Annotated Image (PNG)",
+                            data=encoded_blended.tobytes(),
+                            file_name="annotated_output.png",
+                            mime="image/png"
+                        )
 
 # ======================================
 # TAB 2: MANUAL MASK ANNOTATION STUDIO
@@ -315,7 +331,7 @@ with tab_ann:
     if not os.path.exists(img_dir):
         st.error(f"Image directory '{img_dir}' does not exist. Please place your DJI drone images there.")
     else:
-        files = sorted([f for f in os.listdir(img_dir) if f.lower().endswith(('.jpg', '.jpeg', '.png', '.dng'))])
+        files = sorted([f for f in os.listdir(img_dir) if f.lower().endswith(('.jpg', '.jpeg', '.png'))])
         
         if not files:
             st.warning("No images found in segmentation_dataset/Images.")
@@ -324,7 +340,7 @@ with tab_ann:
             if os.path.exists(masks_dir):
                 annotated_files = [os.path.splitext(f)[0] for f in os.listdir(masks_dir) if f.lower().endswith('.png')]
                 
-            progress = len(annotated_files)
+            progress = sum(os.path.splitext(name)[0] in annotated_files for name in files)
             st.metric("Total Images Annotated", f"{progress} / {len(files)}")
             st.progress(progress / len(files))
             
@@ -356,13 +372,14 @@ with tab_ann:
                     stroke_color=stroke_color,
                     background_image=pil_img,
                     update_streamlit=True,
-                    height=500,
+                    height=max(1, round(750 * pil_img.height / pil_img.width)),
                     width=750,
                     drawing_mode="freedraw",
                     key="drawable_canvas_" + selected_file,
                 )
                 
-                if st.button("💾 Save Annotation Mask"):
+                overwrite = not has_mask or st.checkbox("Replace existing annotation", key="replace_"+selected_file)
+                if st.button("💾 Save Annotation Mask", disabled=not overwrite):
                     if canvas_result.image_data is not None:
                         drawn_data = canvas_result.image_data
                         drawn_mask = (drawn_data[:, :, 0] > 0) | (drawn_data[:, :, 1] > 0) | (drawn_data[:, :, 2] > 0)
@@ -373,10 +390,12 @@ with tab_ann:
                         
                         os.makedirs(masks_dir, exist_ok=True)
                         dest_mask_path = os.path.join(masks_dir, f"{base_name}.png")
-                        cv2.imwrite(dest_mask_path, full_res_mask)
+                        if not cv2.imwrite(dest_mask_path, full_res_mask):
+                            st.error("Could not write annotation.")
+                            st.stop()
                         
                         st.success(f"Successfully saved mask to {dest_mask_path}!")
-                        st.experimental_rerun()
+                        st.rerun()
 
 # ======================================
 # TAB 3: GIS / GEOJSON EXPORT
@@ -392,12 +411,20 @@ with tab_gis:
     
     with col_coords:
         st.subheader("🌍 Reference Coordinates")
-        mock_lat = st.number_input("Image Center Latitude", value=26.864000, format="%.6f", key="gis_lat_input")
-        mock_lon = st.number_input("Image Center Longitude", value=80.978000, format="%.6f", key="gis_lon_input")
+        gis_lat, gis_lon = 26.864, 80.978
+        if satellite_meta:
+            gis_lat = (satellite_meta["top_left_lat"] + satellite_meta["bottom_right_lat"]) / 2
+            gis_lon = (satellite_meta["top_left_lon"] + satellite_meta["bottom_right_lon"]) / 2
+        mock_lat = st.number_input("Image Center Latitude", min_value=-89.999999, max_value=89.999999, value=gis_lat, format="%.6f", key="gis_lat_input")
+        mock_lon = st.number_input("Image Center Longitude", min_value=-180.0, max_value=180.0, value=gis_lon, format="%.6f", key="gis_lon_input")
         mock_heading = st.slider("Drone Heading Angle (deg from North)", 0, 360, 0, key="gis_heading_slider")
         
+    coords = (mock_lat, mock_lon, mock_heading)
+    if st.session_state.get("gis_coords") != coords:
+        st.session_state.pop("geojson_export", None)
+        st.session_state["gis_coords"] = coords
     with col_geojson:
-        if "last_metrics" not in st.session_state:
+        if "last_metrics" not in st.session_state or not st.session_state["last_skeleton"].any():
             st.info("Please run the analysis pipeline in Tab 1 first to generate road geometries.")
         else:
             metrics = st.session_state["last_metrics"]
@@ -410,80 +437,13 @@ with tab_gis:
             
             if st.button("🗺️ Generate GeoJSON Data"):
                 with st.spinner("Projecting pixel coordinates to GPS..."):
-                    ordered_pts = trace_skeleton(skeleton)
-                    
-                    sample_step = 10
-                    sampled_pts = ordered_pts[::sample_step]
-                    if ordered_pts and ordered_pts[-1] not in sampled_pts:
-                        sampled_pts.append(ordered_pts[-1])
-                        
-                    gps_centerline = []
-                    for y, x in sampled_pts:
-                        lat, lon = pixel_to_gps(x, y, w, h, mock_lat, mock_lon, mock_heading, meters_per_pixel)
-                        gps_centerline.append([lon, lat])
-                        
-                    # Bounding Box
-                    contours, _ = cv2.findContours(road_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                    gps_bbox = []
-                    if len(contours) > 0:
-                        largest_contour = max(contours, key=cv2.contourArea)
-                        rect = cv2.minAreaRect(largest_contour)
-                        box = cv2.boxPoints(rect)
-                        box = np.intp(box)
-                        
-                        for pt in box:
-                            lat, lon = pixel_to_gps(pt[0], pt[1], w, h, mock_lat, mock_lon, mock_heading, meters_per_pixel)
-                            gps_bbox.append([lon, lat])
-                        if len(gps_bbox) > 0:
-                            gps_bbox.append(gps_bbox[0])
-                            
-                    features = []
-                    
-                    if len(gps_centerline) > 1:
-                        features.append({
-                            "type": "Feature",
-                            "geometry": {
-                                "type": "LineString",
-                                "coordinates": gps_centerline
-                            },
-                            "properties": {
-                                "feature_type": "road_centerline",
-                                "length_m": metrics["length_m"],
-                                "avg_width_m": metrics["avg_width_m"],
-                                "min_width_m": metrics["min_width_m"],
-                                "max_width_m": metrics["max_width_m"]
-                            }
-                        })
-                        
-                    if len(gps_bbox) > 1:
-                        features.append({
-                            "type": "Feature",
-                            "geometry": {
-                                "type": "Polygon",
-                                "coordinates": [gps_bbox]
-                            },
-                            "properties": {
-                                "feature_type": "road_bounding_box",
-                                "area_m2": metrics["area_m2"],
-                                "coverage_percent": metrics["coverage_percent"]
-                            }
-                        })
-                        
-                    geojson_data = {
-                        "type": "FeatureCollection",
-                        "metadata": {
-                            "drone_altitude_m": altitude,
-                            "camera_fov_deg": fov,
-                            "scale_m_per_px": meters_per_pixel,
-                            "center_lat": mock_lat,
-                            "center_lon": mock_lon,
-                            "heading_deg": mock_heading
-                        },
-                        "features": features
-                    }
-                    
+                    geojson_data = export_prediction_geojson(
+                        skeleton, road_mask, metrics, mock_lat, mock_lon, mock_heading, meters_per_pixel
+                    )
+                    if not satellite_meta:
+                        geojson_data["metadata"].update(drone_altitude_m=altitude, camera_fov_deg=fov)
                     st.session_state["geojson_export"] = json.dumps(geojson_data, indent=2)
-                    
+
             if "geojson_export" in st.session_state:
                 st.subheader("GeoJSON Data Preview")
                 st.code(st.session_state["geojson_export"][:600] + "\n... (truncated preview) ...", language="json")
@@ -526,11 +486,11 @@ with tab_multi:
         else:
             uploaded_multi = st.file_uploader("Upload Image (JPG/PNG)", type=["jpg", "jpeg", "png"], key="multi_upload")
             if uploaded_multi is not None:
-                file_bytes = np.asarray(bytearray(uploaded_multi.read()), dtype=np.uint8)
+                file_bytes = np.asarray(bytearray(uploaded_multi.getvalue()), dtype=np.uint8)
                 multiclass_img = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
                 
         if multiclass_img is not None:
-            st.image(cv2.cvtColor(multiclass_img, cv2.COLOR_BGR2RGB), caption="Classification Image", use_column_width=True)
+            st.image(cv2.cvtColor(multiclass_img, cv2.COLOR_BGR2RGB), caption="Classification Image", use_container_width=True)
             
     with col_m_run:
         if multiclass_model is None or class_mapping is None:
@@ -558,25 +518,27 @@ with tab_multi:
                 col_idx = i % 3
                 with legend_cols[col_idx]:
                     st.markdown(f'<div class="legend-item"><div class="legend-box" style="background-color: {hex_c};"></div>{label}</div>', unsafe_allow_html=True)
-                    
-            if st.button("🚀 Run Multi-Class Classification"):
+
+            if multiclass_img is None:
+                st.info("Load a valid image to classify terrain.")
+            elif st.button("🚀 Run Multi-Class Classification"):
                 with st.spinner("Running 9-class CNN inference..."):
                     multiclass_map, blended_map = process_image_multiclass(
                         multiclass_img, multiclass_model, device, class_mapping,
                         patch_size=56, stride=16
                     )
-                    
+
                     # Display Classification Overlay
                     st.subheader("Land Classification Overlay")
-                    st.image(cv2.cvtColor(blended_map, cv2.COLOR_BGR2RGB), caption="Terrain Map (50% Original / 50% Classification Layer)", use_column_width=True)
-                    
+                    st.image(cv2.cvtColor(blended_map, cv2.COLOR_BGR2RGB), caption="Terrain Map (50% Original / 50% Classification Layer)", use_container_width=True)
+
                     # Calculate Coverage Statistics
                     # Extract patch classifications by colors
                     h, w, _ = multiclass_map.shape
                     total_pixels = h * w
-                    
+
                     st.subheader("📊 Land Coverage Distribution")
-                    
+
                     # Compute percentage of each color
                     color_mapping_rgb = {
                         "Buildings": [128, 128, 128],
@@ -589,13 +551,13 @@ with tab_multi:
                         "Vegetations": [0, 100, 0],
                         "solar panels": [0, 0, 255]
                     }
-                    
+
                     # Flat classification array matching BGR colors
                     flat_map = multiclass_map.reshape(-1, 3)
-                    
+
                     # Count matching patches (by unique colors)
                     unique_colors, counts = np.unique(flat_map, axis=0, return_counts=True)
-                    
+
                     # Print progress bars for classes present
                     stats = {}
                     for class_name, rgb in color_mapping_rgb.items():
@@ -612,7 +574,7 @@ with tab_multi:
                             
                     # Sort stats by percentage
                     sorted_stats = sorted(stats.items(), key=lambda x: x[1], reverse=True)
-                    
+
                     for name, pct in sorted_stats:
                         hex_c = colors_html[name][0]
                         st.markdown(f"**{name}**: {round(pct, 2)}%")
@@ -633,7 +595,7 @@ with tab_multi:
 with tab_city:
     st.subheader("Auroville Spiral Road Network Mapping & OSM Verification")
     st.markdown("""
-    Run sliding-window tiled inference on large city-scale aerial maps of **Auroville, Tamil Nadu** (Spiral layout) and validate predicted centerlines against the live **OpenStreetMap (OSM)** database.
+    Run tiled inference offline. Optional OpenStreetMap comparison sends the map bounds to public Overpass servers, not the image.
     """)
     
     col_c1, col_c2 = st.columns([1, 2])
@@ -670,7 +632,7 @@ with tab_city:
                         )
                         if success:
                             st.success("Successfully downloaded stitched Auroville satellite map!")
-                            st.experimental_rerun()
+                            st.rerun()
             else:
                 city_img = cv2.imread(auroville_path)
                 meta_path = auroville_path.replace(".jpg", "_metadata.json")
@@ -680,24 +642,27 @@ with tab_city:
                             meta = json.load(f)
                         default_lat = meta.get("center_lat", 12.006900)
                         default_lon = meta.get("center_lon", 79.810500)
+                        if all(k in meta for k in ("top_left_lat","bottom_right_lat","top_left_lon","bottom_right_lon")):
+                            default_lat = (meta["top_left_lat"] + meta["bottom_right_lat"]) / 2
+                            default_lon = (meta["top_left_lon"] + meta["bottom_right_lon"]) / 2
                         default_scale = meta.get("meters_per_pixel", 1.1682)
                     except Exception as e:
                         pass
         else:
             uploaded_city = st.file_uploader("Upload Large Map Image (JPG/PNG)", type=["jpg", "jpeg", "png"], key="city_upload")
             if uploaded_city is not None:
-                file_bytes = np.asarray(bytearray(uploaded_city.read()), dtype=np.uint8)
+                file_bytes = np.asarray(bytearray(uploaded_city.getvalue()), dtype=np.uint8)
                 city_img = cv2.imdecode(file_bytes, cv2.IMREAD_COLOR)
                 
         st.subheader("🌍 Target Coordinates & Scale")
-        city_lat = st.number_input("Center Latitude", value=default_lat, format="%.6f", key="city_lat_val")
-        city_lon = st.number_input("Center Longitude", value=default_lon, format="%.6f", key="city_lon_val")
+        city_lat = st.number_input("Center Latitude", min_value=-89.999999, max_value=89.999999, value=default_lat, format="%.6f", key="city_lat_val")
+        city_lon = st.number_input("Center Longitude", min_value=-180.0, max_value=180.0, value=default_lon, format="%.6f", key="city_lon_val")
         city_radius = st.slider("Query Bounding Box Radius (km)", 0.5, 3.0, 1.5, step=0.1, key="city_radius_val")
-        city_scale = st.number_input("Map Scale (meters per pixel)", value=default_scale, format="%.4f", key="city_scale_val")
+        city_scale = st.number_input("Map Scale (meters per pixel)", min_value=0.0001, value=default_scale, format="%.4f", key="city_scale_val")
         city_heading = st.slider("Drone Heading (degrees)", 0, 360, 0, key="city_heading_val")
         
         if city_img is not None:
-            st.image(cv2.cvtColor(city_img, cv2.COLOR_BGR2RGB), caption="Large Map Input", use_column_width=True)
+            st.image(cv2.cvtColor(city_img, cv2.COLOR_BGR2RGB), caption="Large Map Input", use_container_width=True)
             
     with col_c2:
         if unet_model is None:
@@ -705,77 +670,47 @@ with tab_city:
         else:
             st.success("✅ U-Net Semantic Segmentation Model Ready.")
             
-            if st.button("🚀 Run Tiled Inference & Fetch OSM Roads", key="run_city_btn"):
-                if city_img is None:
-                    st.error("Please load a map image first.")
-                else:
-                    with st.spinner("Executing sliding-window tiled U-Net inference on map..."):
-                        # Run sliding window U-Net inference
-                        road_mask = run_tiled_inference(city_img, unet_model, device, tile_size=256, overlap=32)
-                        
-                        # Calculate scale parameters based on inputs
-                        h, w, _ = city_img.shape
-                        fov_deg = 84.0
-                        fov_rad = np.radians(fov_deg)
-                        height = (city_scale * w) / (2 * np.tan(fov_rad / 2))
-                        
-                        _, metrics, skeleton, _, blended, combined_view = extract_metrics_and_visuals(
-                            city_img, road_mask, drone_height=height, fov_deg=fov_deg, use_calibration=True
-                        )
-                        
-                        # Display combined overlay
-                        st.subheader("Model-Predicted Road Segmentation & Centerline")
-                        st.image(cv2.cvtColor(combined_view, cv2.COLOR_BGR2RGB), caption="Prediction Overlay (Blue=Centerline, Yellow=Bounding Box)", use_column_width=True)
-                        
-                        # Write local files
-                        pred_geojson_path = "outputs/predicted_roads.geojson"
-                        osm_geojson_path = "outputs/osm_roads.geojson"
-                        
-                        # Export georeferenced GeoJSON
-                        from tiled_inference import export_prediction_geojson
-                        export_prediction_geojson(skeleton, road_mask, metrics, city_lat, city_lon, city_heading, city_scale, pred_geojson_path)
-                        
-                    with st.spinner("Fetching live road database from OpenStreetMap..."):
-                        # Fetch OSM data
-                        fetch_success = fetch_osm_roads(city_lat, city_lon, city_radius, osm_geojson_path)
-                        
-                    if fetch_success:
-                        # Compare vectors
-                        with st.spinner("Calculating Precision & Recall against OSM database..."):
-                            comp_metrics = evaluate_predictions(pred_geojson_path, osm_geojson_path, distance_threshold_m=15.0)
-                            
-                        if comp_metrics:
-                            st.subheader("📊 Comparison & Accuracy Analytics")
-                            col_m1, col_m2, col_m3 = st.columns(3)
-                            with col_m1:
-                                st.metric("Map Precision (Matches OSM)", f"{comp_metrics['precision']*100:.1f}%")
-                            with col_m2:
-                                st.metric("Map Recall (OSM Coverage)", f"{comp_metrics['recall']*100:.1f}%")
-                            with col_m3:
-                                st.metric("F1-Score", f"{comp_metrics['f1_score']:.3f}")
-                                
-                            st.info(f"💡 **Unmapped Road Candidates**: Detected **{comp_metrics['new_road_candidates']}** coordinates that are not present in the current OpenStreetMap database. These represent potential new roads or unmapped structures!")
-                            
-                            # Download Buttons
-                            with open(pred_geojson_path, "r") as f:
-                                pred_data = f.read()
-                            with open(osm_geojson_path, "r") as f:
-                                osm_data = f.read()
-                                
-                            st.subheader("💾 Export GIS Layers")
-                            col_d1, col_d2 = st.columns(2)
-                            with col_d1:
-                                st.download_button(
-                                    label="💾 Download AI Predicted Road GeoJSON",
-                                    data=pred_data,
-                                    file_name="auroville_predicted_roads.geojson",
-                                    mime="application/json"
-                                )
-                            with col_d2:
-                                st.download_button(
-                                    label="💾 Download OSM Road Database GeoJSON",
-                                    data=osm_data,
-                                    file_name="auroville_osm_roads.geojson",
-                                    mime="application/json"
-                                )
+            city_key = (source_city, city_lat, city_lon, city_heading, city_scale, threshold,
+                        hashlib.sha256(city_img).digest() if city_img is not None else None)
+            if st.session_state.get("city_key") != city_key:
+                st.session_state.pop("city_result", None)
+                st.session_state["city_key"] = city_key
+            if st.button("Run tiled inference", key="run_city_btn", disabled=city_img is None):
+                with st.spinner("Segmenting the map..."):
+                    predicted = run_tiled_inference(city_img, unet_model, device, road_threshold=threshold)
+                    mask, metrics, skeleton, _, _, combined = extract_metrics_and_visuals(
+                        city_img, predicted, map_scale=city_scale
+                    )
+                    data = export_prediction_geojson(skeleton, mask, metrics, city_lat, city_lon,
+                                                     city_heading, city_scale)
+                    st.session_state["city_result"] = combined, data
+
+            if "city_result" in st.session_state:
+                combined, data = st.session_state["city_result"]
+                st.image(cv2.cvtColor(combined, cv2.COLOR_BGR2RGB), use_container_width=True)
+                summary = data["metadata"]["metrics"]
+                st.write(f"Centerline: {summary['length_m']:.2f} m | Mask area: {summary['area_m2']:.2f} m²")
+                st.download_button("Download predicted roads", json.dumps(data), "predicted_roads.geojson",
+                                   "application/geo+json")
+                if not summary["length_m"]:
+                    st.warning("No measurable centerlines. Check the model and threshold.")
+                elif st.button("Compare with OpenStreetMap"):
+                    with tempfile.TemporaryDirectory() as folder:
+                        pred_path = os.path.join(folder, "pred.geojson")
+                        osm_path = os.path.join(folder, "osm.geojson")
+                        with open(pred_path, "w") as f:
+                            json.dump(data, f)
+                        with st.spinner("Fetching the reference network..."):
+                            if fetch_osm_roads(city_lat, city_lon, city_radius, osm_path):
+                                comparison = evaluate_predictions(pred_path, osm_path)
+                                if comparison:
+                                    st.write({k: round(comparison[k], 3) for k in ("precision", "recall", "f1_score")})
+                                    st.caption("Agreement with mapped roads at 15 m tolerance, not ground-truth accuracy.")
+                                else:
+                                    st.warning("No overlapping reference network for comparison.")
+                                with open(osm_path, "rb") as f:
+                                    st.download_button("Download OSM roads", f.read(), "osm_roads.geojson",
+                                                       "application/geo+json")
+                            else:
+                                st.warning("OpenStreetMap unavailable. Predictions are still downloadable.")
 

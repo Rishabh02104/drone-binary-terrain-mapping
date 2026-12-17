@@ -23,7 +23,7 @@ ROAD_THRESHOLD = 0.65
 DRONE_HEIGHT = 80
 FOV_DEG = 84
 
-USE_CALIBRATION = True
+USE_CALIBRATION = False
 KNOWN_ROAD_WIDTH = 25  # adjust (25–30)
 
 # ======================================
@@ -66,74 +66,44 @@ class SimpleCNN(nn.Module):
 # CENTERLINE PATH TRACING
 # ======================================
 
-def trace_skeleton(skeleton):
-    """
-    Traces the skeleton pixels sequentially from one endpoint to another.
-    This converts a set of pixels into an ordered line path.
-    """
-    points = list(zip(*np.where(skeleton)))
-    if not points:
-        return []
-    
-    points_set = set(points)
-    start_pt = points[0]
-    
-    # Find an endpoint (point with only 1 neighbor in 8-neighborhood)
-    for pt in points:
-        y, x = pt
-        neighbors = 0
-        for dy in [-1, 0, 1]:
-            for dx in [-1, 0, 1]:
-                if dy == 0 and dx == 0:
-                    continue
-                if (y + dy, x + dx) in points_set:
-                    neighbors += 1
-        if neighbors == 1:
-            start_pt = pt
-            break
-            
-    path = []
-    curr = start_pt
-    if curr in points_set:
-        points_set.remove(curr)
-    path.append(curr)
-    
-    while len(points_set) > 0:
-        y, x = curr
-        next_pt = None
-        # Look for 8-connected neighbors first
-        for dy in [-1, 0, 1]:
-            for dx in [-1, 0, 1]:
-                if dy == 0 and dx == 0:
-                    continue
-                neighbor = (y + dy, x + dx)
-                if neighbor in points_set:
-                    next_pt = neighbor
+def skeleton_paths(skeleton):
+    """Split an 8-connected pixel graph at junctions, preserving loops and gaps."""
+    points = set(zip(*np.where(skeleton)))
+    graph = {}
+    for y, x in points:
+        adjacent = []
+        for dy, dx in ((0, 1), (1, 0), (-1, 0), (0, -1),
+                       (1, 1), (-1, -1), (-1, 1), (1, -1)):
+            # Don't shortcut a right angle with an extra diagonal.
+            if dx and dy and ((y, x + dx) in points or (y + dy, x) in points):
+                continue
+            if (y + dy, x + dx) in points:
+                adjacent.append((y + dy, x + dx))
+        graph[y, x] = adjacent
+
+    visited = set()
+    paths = []
+    # Visit endpoints and junctions first, then any remaining closed loops.
+    for start in sorted(points, key=lambda p: (len(graph[p]) == 2, p)):
+        for neighbor in graph[start]:
+            if (start, neighbor) in visited:
+                continue
+            path = [start]
+            current, following = start, neighbor
+            while (current, following) not in visited:
+                visited.update(((current, following), (following, current)))
+                path.append(following)
+                links = graph[following]
+                if len(links) != 2:
                     break
-            if next_pt:
-                break
-                
-        if next_pt:
-            curr = next_pt
-            points_set.remove(curr)
-            path.append(curr)
-        else:
-            # Handle small gaps in skeleton: find nearest remaining point
-            nearest = None
-            min_dist = float('inf')
-            for pt in points_set:
-                dist = np.hypot(pt[0]-y, pt[1]-x)
-                if dist < min_dist:
-                    min_dist = dist
-                    nearest = pt
-            if nearest and min_dist < 20:  # jump gap up to 20 pixels
-                curr = nearest
-                points_set.remove(curr)
-                path.append(curr)
-            else:
-                break
-                
-    return path
+                current, following = following, links[1] if links[0] == current else links[0]
+            paths.append(path)
+    return paths
+
+
+def path_length(path):
+    return float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum()) if len(path) > 1 else 0.0
+
 
 # ======================================
 # SHARED GEOMETRIC & VISUAL ANALYSIS
@@ -141,13 +111,16 @@ def trace_skeleton(skeleton):
 
 def extract_metrics_and_visuals(image, road_mask,
                                 drone_height=80, fov_deg=84,
-                                use_calibration=True, known_road_width=25):
+                                use_calibration=False, known_road_width=25, map_scale=None):
     """
     Given a binary road mask, computes physical metrics (length, dynamic widths, area)
     and generates visual overlays (skeleton centerline, bounding box, combined view).
     """
     h, w, _ = image.shape
     
+    if road_mask.shape != (h, w):
+        raise ValueError("Mask and image dimensions differ")
+    road_mask = (road_mask > 0).astype(np.uint8) * 255
     # 1. Clean mask morphologically
     kernel = np.ones((5, 5), np.uint8)
     road_mask = cv2.morphologyEx(road_mask, cv2.MORPH_OPEN, kernel)
@@ -161,42 +134,31 @@ def extract_metrics_and_visuals(image, road_mask,
     
     if np.any(binary_road):
         skeleton = skeletonize(binary_road)
-        distance_map = distance_transform_edt(binary_road)
-        
-        # Trace skeleton sequentially
-        ordered_pts = trace_skeleton(skeleton)
-        
-        # Compute curved length by summing Euclidean distances between sequential centerline points
-        if len(ordered_pts) > 1:
-            for i in range(len(ordered_pts) - 1):
-                y1, x1 = ordered_pts[i]
-                y2, x2 = ordered_pts[i+1]
-                length_px += np.hypot(x2 - x1, y2 - y1)
-        else:
-            length_px = float(np.sum(skeleton))
-            
-        # Compute dynamic widths along the centerline
-        # EXCLUDE endpoints (outer 15% on each side) to avoid end-boundary artifacts (width tapering to 0)
-        if len(ordered_pts) > 10:
-            margin = int(len(ordered_pts) * 0.15)
-            middle_pts = ordered_pts[margin:-margin]
-            local_widths_px = np.array([2 * distance_map[y, x] for y, x in middle_pts])
-            local_widths_px = local_widths_px[local_widths_px > 0]
-        else:
-            skeleton_y, skeleton_x = np.where(skeleton)
-            if len(skeleton_y) > 0:
-                local_widths_px = 2 * distance_map[skeleton]
-                local_widths_px = local_widths_px[local_widths_px > 0]
+        distance_map = distance_transform_edt(np.pad(binary_road, 1))[1:-1, 1:-1]
+        paths = skeleton_paths(skeleton)
+        length_px = sum(path_length(path) for path in paths)
+        samples = np.zeros_like(skeleton)
+        for path in paths:
+            margin = int(len(path) * 0.15) if path[0] != path[-1] else 0
+            for y, x in path[margin:len(path)-margin]:
+                samples[y, x] = True
+        local_widths_px = 2 * distance_map[samples]
 
-    # Calculate scale factor (meters per pixel)
-    fov_rad = np.radians(fov_deg)
-    ground_width_m = 2 * drone_height * np.tan(fov_rad / 2)
-    meters_per_pixel = ground_width_m / w
-    
+    if map_scale is not None:
+        if not np.isfinite(map_scale) or map_scale <= 0:
+            raise ValueError("Map scale must be finite and positive")
+        meters_per_pixel = map_scale
+    else:
+        if not 0 < fov_deg < 180 or not np.isfinite(drone_height) or drone_height <= 0:
+            raise ValueError("Invalid camera geometry")
+        meters_per_pixel = 2 * drone_height * np.tan(np.radians(fov_deg) / 2) / w
+
     if len(local_widths_px) > 0:
         # Use median width for calibration to be robust against local outliers/spurs
         median_width_px = np.median(local_widths_px)
-        if use_calibration:
+        if use_calibration and map_scale is None:
+            if not np.isfinite(known_road_width) or known_road_width <= 0:
+                raise ValueError("Known width must be finite and positive")
             meters_per_pixel = known_road_width / median_width_px
             
         real_length = length_px * meters_per_pixel
@@ -210,8 +172,8 @@ def extract_metrics_and_visuals(image, road_mask,
         min_width_m = 0.0
         max_width_m = 0.0
 
-    # Total area is computed from Length * Avg Width to filter out blocky patch artifacts
-    real_area = real_length * avg_width_m
+    # Count the union of road pixels once, including intersections.
+    real_area = np.count_nonzero(binary_road) * meters_per_pixel ** 2
     coverage_percent = (np.sum(binary_road) / (h * w)) * 100
 
     metrics = {
@@ -249,14 +211,15 @@ def extract_metrics_and_visuals(image, road_mask,
     colored_mask[road_mask == 255] = (0, 0, 255)
     blended = cv2.addWeighted(output, 0.7, colored_mask, 0.3, 0)
 
-    # Draw Text Panel
-    cv2.rectangle(blended, (10, 10), (460, 180), (0, 0, 0), -1)
-    font = cv2.FONT_HERSHEY_SIMPLEX
-    cv2.putText(blended, "DRONE TERRAIN ANALYSIS (SKELETON)", (20, 35), font, 0.6, (0, 255, 255), 2)
-    cv2.putText(blended, f"Length: {round(real_length, 2)} m", (20, 65), font, 0.55, (255, 255, 255), 2)
-    cv2.putText(blended, f"Avg Width: {round(avg_width_m, 2)} m (min: {round(min_width_m, 2)}, max: {round(max_width_m, 2)})", (20, 90), font, 0.5, (255, 255, 255), 2)
-    cv2.putText(blended, f"Area: {round(real_area, 2)} m^2", (20, 115), font, 0.55, (255, 255, 255), 2)
-    cv2.putText(blended, f"Coverage: {round(coverage_percent, 1)}%", (20, 140), font, 0.55, (255, 255, 255), 2)
+    # Keep small source images visible; their metrics are displayed separately.
+    if w >= 480 and h >= 240:
+        cv2.rectangle(blended, (10, 10), (460, 180), (0, 0, 0), -1)
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        cv2.putText(blended, "DRONE TERRAIN ANALYSIS (SKELETON)", (20, 35), font, 0.6, (0, 255, 255), 2)
+        cv2.putText(blended, f"Length: {round(real_length, 2)} m", (20, 65), font, 0.55, (255, 255, 255), 2)
+        cv2.putText(blended, f"Avg Width: {round(avg_width_m, 2)} m (min: {round(min_width_m, 2)}, max: {round(max_width_m, 2)})", (20, 90), font, 0.5, (255, 255, 255), 2)
+        cv2.putText(blended, f"Area: {round(real_area, 2)} m^2", (20, 115), font, 0.55, (255, 255, 255), 2)
+        cv2.putText(blended, f"Coverage: {round(coverage_percent, 1)}%", (20, 140), font, 0.55, (255, 255, 255), 2)
 
     # Combined views
     top_row = np.hstack((image, classification_blend))
@@ -269,47 +232,48 @@ def extract_metrics_and_visuals(image, road_mask,
 # METHOD 1: PATCH-BASED CNN INFERENCE (BINARY)
 # ======================================
 
+def _patch_batches(image, patch_size, stride, batch_size=16):
+    if not 0 < stride <= patch_size:
+        raise ValueError("Expected 0 < stride <= patch_size")
+
+    def offsets(size):
+        last = max(0, size - patch_size)
+        return [*range(0, last, stride), last]
+
+    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    transform = transforms.Compose([
+        transforms.ToPILImage(), transforms.Resize((224, 224)), transforms.ToTensor()
+    ])
+    coords, tensors = [], []
+    for y in offsets(image.shape[0]):
+        for x in offsets(image.shape[1]):
+            coords.append((x, y))
+            tensors.append(transform(rgb[y:y+patch_size, x:x+patch_size]))
+            if len(coords) == batch_size:
+                yield coords, torch.stack(tensors)
+                coords, tensors = [], []
+    if coords:
+        yield coords, torch.stack(tensors)
+
+
 def process_image_patch_cnn(image, model, device,
                             patch_size=56, stride=16, road_threshold=0.65,
                             drone_height=80, fov_deg=84,
-                            use_calibration=True, known_road_width=25):
+                            use_calibration=False, known_road_width=25, map_scale=None):
     """
     Runs patch-based CNN inference on the image using batching.
     """
-    h, w, _ = image.shape
-    
-    transform = transforms.Compose([
-        transforms.ToPILImage(),
-        transforms.Resize((224, 224)),
-        transforms.ToTensor()
-    ])
-    
-    patches_coords = []
-    patches_tensors = []
-
-    for y in range(0, h - patch_size, stride):
-        for x in range(0, w - patch_size, stride):
-            patch = image[y:y+patch_size, x:x+patch_size]
-            input_tensor = transform(patch)
-            patches_coords.append((x, y))
-            patches_tensors.append(input_tensor)
-
-    road_mask = np.zeros((h, w), dtype=np.uint8)
-    
-    if len(patches_tensors) > 0:
-        batch_size = 128
-        for i in range(0, len(patches_tensors), batch_size):
-            batch_tensors = torch.stack(patches_tensors[i:i+batch_size]).to(device)
-            with torch.no_grad():
-                outputs = model(batch_tensors)
-                probs = torch.softmax(outputs, dim=1)
-            
-            for j, (x, y) in enumerate(patches_coords[i:i+batch_size]):
-                if probs[j][1].item() > road_threshold:
-                    road_mask[y:y+patch_size, x:x+patch_size] = 255
-
+    votes = np.zeros(image.shape[:2], dtype=np.float32)
+    counts = np.zeros_like(votes)
+    with torch.inference_mode():
+        for coords, batch in _patch_batches(image, patch_size, stride):
+            probs = model(batch.to(device)).softmax(dim=1)[:, 1].tolist()
+            for (x, y), prob in zip(coords, probs):
+                votes[y:y+patch_size, x:x+patch_size] += prob
+                counts[y:y+patch_size, x:x+patch_size] += 1
+    road_mask = (votes > road_threshold * counts).astype(np.uint8) * 255
     return extract_metrics_and_visuals(
-        image, road_mask, drone_height, fov_deg, use_calibration, known_road_width
+        image, road_mask, drone_height, fov_deg, use_calibration, known_road_width, map_scale
     )
 
 # ======================================
@@ -318,7 +282,7 @@ def process_image_patch_cnn(image, model, device,
 
 def process_image_unet(image, model, device,
                        drone_height=80, fov_deg=84,
-                       use_calibration=True, known_road_width=25):
+                       use_calibration=False, known_road_width=25, road_threshold=0.5, map_scale=None):
     """
     Runs pixel-level U-Net segmentation on the image.
     """
@@ -336,11 +300,10 @@ def process_image_unet(image, model, device,
         prob = torch.sigmoid(output).squeeze().cpu().numpy()
         
     # 3. Postprocess mask back to original resolution
-    road_mask_resized = (prob > 0.5).astype(np.uint8) * 255
-    road_mask = cv2.resize(road_mask_resized, (w, h), interpolation=cv2.INTER_NEAREST)
+    road_mask = (cv2.resize(prob, (w, h)) > road_threshold).astype(np.uint8) * 255
     
     return extract_metrics_and_visuals(
-        image, road_mask, drone_height, fov_deg, use_calibration, known_road_width
+        image, road_mask, drone_height, fov_deg, use_calibration, known_road_width, map_scale
     )
 
 # ======================================
@@ -355,22 +318,6 @@ def process_image_multiclass(image, model, device, class_mapping,
     """
     h, w, _ = image.shape
     
-    transform = transforms.Compose([
-        transforms.ToPILImage(),
-        transforms.Resize((224, 224)),
-        transforms.ToTensor()
-    ])
-    
-    patches_coords = []
-    patches_tensors = []
-
-    for y in range(0, h - patch_size, stride):
-        for x in range(0, w - patch_size, stride):
-            patch = image[y:y+patch_size, x:x+patch_size]
-            input_tensor = transform(patch)
-            patches_coords.append((x, y))
-            patches_tensors.append(input_tensor)
-
     multiclass_map = np.zeros_like(image)
     
     # Reverse key-values for lookup
@@ -389,23 +336,12 @@ def process_image_multiclass(image, model, device, class_mapping,
         "solar panels": (255, 0, 0)             # Blue
     }
 
-    if len(patches_tensors) > 0:
-        batch_size = 128
-        for i in range(0, len(patches_tensors), batch_size):
-            batch_tensors = torch.stack(patches_tensors[i:i+batch_size]).to(device)
-            with torch.no_grad():
-                outputs = model(batch_tensors)
-                preds = torch.argmax(outputs, dim=1)
-            
-            for j, (x, y) in enumerate(patches_coords[i:i+batch_size]):
-                pred_idx = preds[j].item()
-                class_name = idx_to_class.get(pred_idx, "Non-Road")
-                color = class_colors.get(class_name, (255, 255, 255))
+    with torch.inference_mode():
+        for coords, batch in _patch_batches(image, patch_size, stride):
+            preds = model(batch.to(device)).argmax(dim=1).tolist()
+            for (x, y), pred in zip(coords, preds):
+                color = class_colors[idx_to_class[pred]]
                 multiclass_map[y:y+patch_size, x:x+patch_size] = color
-
-    # Clean map boundary slightly using opening/closing
-    kernel = np.ones((3, 3), np.uint8)
-    multiclass_map = cv2.morphologyEx(multiclass_map, cv2.MORPH_OPEN, kernel)
 
     # Blend with original image
     blended = cv2.addWeighted(image, 0.5, multiclass_map, 0.5, 0)
