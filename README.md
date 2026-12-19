@@ -1,3 +1,5 @@
+![ Roadmap | Computer vision and road measurement ](assets/cover.svg)
+
 # Roadmap | Drone road detection and measurement
 
 [Open Roadmap](https://roadmap-road-measurement.streamlit.app/) · [Streamlit app](app.py) · [Cloud entry point](cloud.py)
@@ -6,76 +8,47 @@ The aerial imagery did not support reliable 3D reconstruction, so I focused on a
 
 The three trained models and class mapping are included in `models/`. Use Python 3.11 and `streamlit run cloud.py` for public hosting with downloadable annotations, or `streamlit run app.py` for local dataset editing. The separate `web/` example only measures a fixed annotation.
 
-<div align="center">
+## Walk through a real prediction
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:FF6B35,100:080808&height=180&section=header&text=DRONE%20MAPPING&fontSize=50&fontColor=FF6B35&fontAlignY=55&animation=fadeIn&desc=TERRAIN+MAPPING++INFRASTRUCTURE+ANALYSIS+PIPELINE&descSize=11&descAlignY=78&descColor=ffffff" />
+Open the [hosted app](https://roadmap-road-measurement.streamlit.app/), choose **U-Net Semantic Segmentation** and keep **Use Default Test Image** selected. Set altitude to 80 m, horizontal field of view to 84 degrees and threshold to 0.50. Leave known-width calibration off. Click **Execute Analysis Pipeline**.
 
-<p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=Space+Mono&size=18&duration=3000&pause=800&color=FF6B35&center=true&vCenter=true&width=600&lines=UAV+Aerial+Imagery+Segmentation;Dual+Engines:+U-Net+%26+Patch-CNN;Euclidean+Distance+Transform+Widths;GeoJSON+GIS+Spatial+Projection" alt="Typing SVG" />
-</p>
+![Default road analysis input](images/test_image.jpg)
 
-<img src="https://komarev.com/ghpvc/?username=Rishabh02104-dronemapping&color=FF6B35&style=for-the-badge&label=SPATIAL+ACCESS" />
-<img src="https://img.shields.io/badge/STATUS-COMPLETE-00ff41?style=for-the-badge&logo=statuspage&logoColor=black" />
-<img src="https://img.shields.io/badge/VERSION-v1.0.0-00E5FF?style=for-the-badge&logo=semver&logoColor=white" />
+| Estimated length | Mean width | Width range | Surface area | Road coverage |
+| ---: | ---: | ---: | ---: | ---: |
+| 26.68 m | 3.02 m | 1.29–3.86 m | 111.68 m² | 0.96% |
 
-<br/><br/>
+These are outputs from a live run on the bundled 224 × 126 image. The altitude and field of view are assumptions. **This example demonstrates the pipeline, not survey accuracy.** Inspect the red classification overlay and blue centerline before downloading the binary mask, annotated image or measurements JSON.
 
-<a href="https://github.com/Rishabh02104/drone-binary-terrain-mapping"><img src="https://img.shields.io/badge/🌐_REPOSITORY-000000?style=for-the-badge&logo=github&logoColor=FF6B35" /></a>
+## From a photograph to a measurement
 
-</div>
+```mermaid
+flowchart LR
+  A[Image] --> B[U-Net]
+  A --> C[Binary patch CNN]
+  B & C --> D[Clean road mask]
+  D --> E[Skeleton edges]
+  D --> F[Distance transform]
+  D --> G[Foreground pixels]
+  E --> H[Length]
+  E & F --> I[Width profile]
+  G --> J[Area]
+  E --> K[GeoJSON lines]
+```
 
-<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
+### Five workspaces in one app
 
----
+| Workspace | What you can investigate |
+| --- | --- |
+| Inference and telemetry | Compare the road outline from a patch classifier with a dense segmentation mask. Change the probability threshold and inspect gaps. |
+| Manual mask annotation | Draw labels on an image. The cloud version downloads a mask; the local version can save it to the training dataset. |
+| GIS export | Supply reference coordinates and inspect projected road paths as GeoJSON. Check alignment against a known location. |
+| Land cover | Use the separate nine-class model to inspect the terrain overlay and class distribution. |
+| City-scale mapping | Run tiled segmentation on a larger map and compare the result with OpenStreetMap where available. |
 
-## ⚙️ SYSTEM SPECIFICATIONS
+**Try a sensitivity check:** keep the mask fixed and double the assumed altitude with known-width calibration disabled and no map scale supplied. The estimated length and widths should double, while the estimated area should quadruple. The road coverage percentage shouldn't move at all.
 
-**Drone-Based Terrain Mapping & Infrastructure Analysis Pipeline** is an advanced drone-based aerial imaging pipeline designed to segment, classify, and mathematically analyze road networks and land coverage from high-resolution UAV imagery. Features dual architectures (**Patch-CNN** for land coverage and **U-Net** for semantic segmentation), dynamic metric estimation (curved skeleton lengths and local width profiles), a live **Streamlit** dashboard with interactive manual mask annotators, and geoprojected **GIS / GeoJSON** exporters.
-
-<div align="center">
-
-| PARAMETER | DESCRIPTION / VALUE |
-|:---|:---|
-| 🛸 **SYSTEM TYPE** | Computer Vision Terrain Mapping & Infrastructure Analysis Pipeline |
-| 🧠 **NEURAL CORES** | U-Net Semantic Segmentation Core + Patch-based CNN Classifier |
-| 📐 **ANALYTICS ENGINE** | Topological skeletonization + Euclidean Distance Transform road width |
-| 💻 **WORK AREA** | Streamlit interactive web dashboard + Manual canvas labeling annotator |
-| 🗺️ **GIS INTEGRATION** | Dynamic geographic geo-projection (GPS heading/pitch calibration) |
-| 📊 **LAND CATEGORIES** | 9-category terrain classifications mapping |
-
-</div>
-
-<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
-
----
-
-## 🛠️ SUBSYSTEM TECHNOLOGY MATRIX
-
-<div align="center">
-
-**`[ PYTHON CORE ]`**
-
-<img src="https://skillicons.dev/icons?i=python&theme=dark" />
-
-**`[ COMPUTER VISION & MACHINE LEARNING ]`**
-
-<img src="https://skillicons.dev/icons?i=pytorch,opencv&theme=dark" />
-<br/>
-<img src="https://img.shields.io/badge/Scikit--Image-888888?style=for-the-badge" />
-<img src="https://img.shields.io/badge/Numpy-013243?style=for-the-badge&logo=numpy&logoColor=white" />
-
-**`[ WORKSPACE & DATA ]`**
-
-<img src="https://img.shields.io/badge/Streamlit-FF4B4B?style=for-the-badge&logo=streamlit&logoColor=white" />
-<img src="https://img.shields.io/badge/GeoJSON-00C7B7?style=for-the-badge&logo=geojson&logoColor=white" />
-
-</div>
-
-<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
-
----
-
-## 📐 MATHEMATICAL FORMULATION
+## Measurement notebook
 
 ### 1. Geometric Spatial Projection
 Ground distance representation per pixel is calculated using the drone's altitude and the camera's field of view (FOV):
@@ -107,11 +80,8 @@ The U-Net semantic segmentation network is trained by minimizing the sum of Bina
 
 $$\mathcal{L}_{\text{Dice-BCE}} = -\frac{1}{N}\sum_{i=1}^N \left[ y_i \log(p_i) + (1-y_i)\log(1-p_i) \right] + \left( 1 - \frac{2 \sum_i p_i y_i + 1}{\sum_i p_i + \sum_i y_i + 1} \right)$$
 
-<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
 
----
-
-## 📂 CODEBASE STRUCTURE
+## Source map
 
 ```
 ├── app.py                      # Streamlit interactive web dashboard
@@ -129,41 +99,27 @@ $$\mathcal{L}_{\text{Dice-BCE}} = -\frac{1}{N}\sum_{i=1}^N \left[ y_i \log(p_i) 
 └── requirements.txt            # Python dependencies list
 ```
 
-<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
 
----
+The [cloud entry point](cloud.py) runs the same [Streamlit application](app.py) with public annotation handling. See [tiled inference](tiled_inference.py) for tile alignment and [OSM comparison](osm_compare.py) for the reference matching logic.
 
-## 💻 INSTALLATION & RUNNING
+## Run locally
 
-### 1. Installation
-```bash
-# Clone repository
+Use Python 3.11 in a virtual environment. The three saved models are included in the repository.
+
+```sh
 git clone https://github.com/Rishabh02104/drone-binary-terrain-mapping.git
 cd drone-binary-terrain-mapping
-
-# Install requirements
-pip install -r requirements.txt
-```
-
-### 2. Launch live dashboard
-```bash
+python -m pip install -r requirements.txt
+python -m unittest test_geometry test_tiled_inference
 streamlit run app.py
 ```
-Open your browser and navigate to `http://localhost:8501`.
 
-### 3. Run comparative evaluation (CLI)
-Compare results between Patch-CNN and U-Net models on the test image:
-```bash
-python evaluate_test_image.py
-```
+Open http://localhost:8501. Use `streamlit run cloud.py` to reproduce the public annotation workflow. Run `python evaluate_test_image.py` separately for a command-line comparison.
 
-<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
+<details>
+<summary>Earlier model comparison and why its numbers differ</summary>
 
----
-
-## 📊 QUANTITATIVE MODEL PERFORMANCE
-
-*Measured on test crop at 80m altitude:*
+The original project notes recorded a separate test crop at 80 m. The full calibration settings were not recorded alongside this table. Don't compare these numbers directly with the hosted run above or infer that a larger mask is more accurate.
 
 | Model Metric | Patch-based CNN | U-Net Segmentation |
 | :--- | :---: | :---: |
@@ -174,21 +130,9 @@ python evaluate_test_image.py
 
 These are two estimates on one crop, not ground-truth accuracy measurements.
 
-<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
+
+</details>
 
 ---
 
-## 📬 SYSTEM CORE CONNECTION
-
-```bash
-╔══════════════════════════════════════════════════════════════════╗
-║  [session_id]  :: rishavendrasharma9353@gmail.com               ║
-║  [port]        :: 8501 — Streamlit UI dashboard                 ║
-║  [stack]       :: Python · PyTorch · Streamlit · OpenCV         ║
-║  [uptime]      :: building since 2022 — no signs of stopping    ║
-║  [last_commit] :: metrics/euclidean-distance-transform-widths   ║
-║  [status]      :: OPEN TO SDE-1 ROLES — immediate joiner        ║
-╚══════════════════════════════════════════════════════════════════╝
-```
-
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:080808,100:FF6B35&height=100&section=footer" />
+[Rishavendra Sharma](https://github.com/Rishabh02104) · [Portfolio V2](https://rishavendra-os-v2.vercel.app/) · [Kaggle learning notes](https://rishavendra-os-v2.vercel.app/#kaggle-hub)

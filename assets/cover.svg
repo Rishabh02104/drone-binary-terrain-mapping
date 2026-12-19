@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="252" viewBox="0 0 1040 252" role="img" aria-label="Roadmap">
+<title>Roadmap</title>
+<defs>
+<linearGradient id="paper"><stop stop-color="#0b1221"/><stop offset="1" stop-color="#152438"/></linearGradient>
+<g id="lines" fill="none" stroke="#ffac64" stroke-width="1"><path d="M570 290 C550 104 1110 199 875 -30" opacity="0.22"/>
+<path d="M579 290 C559 104 1106 199 882 -30" opacity="0.31"/>
+<path d="M588 290 C568 104 1102 199 889 -30" opacity="0.40"/>
+<path d="M597 290 C577 104 1098 199 896 -30" opacity="0.49"/>
+<path d="M606 290 C586 104 1094 199 903 -30" opacity="0.59"/>
+<path d="M615 290 C595 104 1090 199 910 -30" opacity="0.68"/>
+<path d="M624 290 C604 104 1086 199 917 -30" opacity="0.22"/>
+<path d="M633 290 C613 104 1082 199 924 -30" opacity="0.31"/>
+<path d="M642 290 C622 104 1078 199 931 -30" opacity="0.40"/>
+<path d="M651 290 C631 104 1074 199 938 -30" opacity="0.49"/>
+<path d="M660 290 C640 104 1070 199 945 -30" opacity="0.59"/>
+<path d="M669 290 C649 104 1066 199 952 -30" opacity="0.68"/>
+<path d="M678 290 C658 104 1062 199 959 -30" opacity="0.22"/>
+<path d="M687 290 C667 104 1058 199 966 -30" opacity="0.31"/>
+<path d="M696 290 C676 104 1054 199 973 -30" opacity="0.40"/>
+<path d="M705 290 C685 104 1050 199 980 -30" opacity="0.49"/>
+<path d="M714 290 C694 104 1046 199 987 -30" opacity="0.59"/>
+<path d="M723 290 C703 104 1042 199 994 -30" opacity="0.68"/>
+<path d="M732 290 C712 104 1038 199 1001 -30" opacity="0.22"/>
+<path d="M741 290 C721 104 1034 199 1008 -30" opacity="0.31"/>
+<path d="M750 290 C730 104 1030 199 1015 -30" opacity="0.40"/>
+<path d="M759 290 C739 104 1026 199 1022 -30" opacity="0.49"/>
+<path d="M768 290 C748 104 1022 199 1029 -30" opacity="0.59"/>
+<path d="M777 290 C757 104 1018 199 1036 -30" opacity="0.68"/>
+<path d="M786 290 C766 104 1014 199 1043 -30" opacity="0.22"/>
+<path d="M795 290 C775 104 1010 199 1050 -30" opacity="0.31"/>
+<path d="M804 290 C784 104 1006 199 1057 -30" opacity="0.40"/>
+<path d="M813 290 C793 104 1002 199 1064 -30" opacity="0.49"/>
+<path d="M822 290 C802 104 998 199 1071 -30" opacity="0.59"/>
+<path d="M831 290 C811 104 994 199 1078 -30" opacity="0.68"/>
+<path d="M840 290 C820 104 990 199 1085 -30" opacity="0.22"/>
+<path d="M849 290 C829 104 986 199 1092 -30" opacity="0.31"/>
+<path d="M858 290 C838 104 982 199 1099 -30" opacity="0.40"/>
+<path d="M867 290 C847 104 978 199 1106 -30" opacity="0.49"/>
+<path d="M876 290 C856 104 974 199 1113 -30" opacity="0.59"/>
+<path d="M885 290 C865 104 970 199 1120 -30" opacity="0.68"/></g>
+</defs>
+<rect width="1040" height="252" rx="16" fill="url(#paper)"/>
+<use href="#lines"/>
+<g stroke-dasharray="9 397" stroke-linecap="round"><use href="#lines"/><animate attributeName="stroke-dashoffset" from="406" to="0" dur="12s" repeatCount="indefinite"/></g>
+<g fill="#ffac64" font-family="monospace" font-size="16">
+<path d="M48 49h34m-17 -17v34" stroke="#ffac64" stroke-width="3"/>
+<text x="99" y="55">RISHABH02104   /   PROJECT 02</text>
+<text x="44" y="149" fill="#f6f9ff" font-family="Georgia,serif" font-size="69">Roadmap</text>
+<text x="48" y="202">COMPUTER VISION   /   ROAD MEASUREMENT</text></g>
+</svg>
