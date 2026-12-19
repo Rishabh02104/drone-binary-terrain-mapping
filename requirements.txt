@@ -4,6 +4,8 @@ torchvision==0.22.1+cpu
 opencv-python-headless==4.11.0.86
 numpy==1.26.4
 streamlit==1.40.0
+pyarrow==18.1.0
+pandas==2.2.3
 streamlit-drawable-canvas==0.9.3
 scikit-image==0.25.2
 scipy==1.15.3
