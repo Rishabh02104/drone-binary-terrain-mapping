@@ -1,0 +1,11 @@
+{
+    "Buildings": 0,
+    "Cemented road": 1,
+    "Coloured paver path": 2,
+    "Grass Ground": 3,
+    "Non-Road": 4,
+    "Road": 5,
+    "Sand path": 6,
+    "Vegetations": 7,
+    "solar panels": 8
+}

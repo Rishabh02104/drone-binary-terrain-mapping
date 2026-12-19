@@ -378,8 +378,9 @@ with tab_ann:
                     key="drawable_canvas_" + selected_file,
                 )
                 
-                overwrite = not has_mask or st.checkbox("Replace existing annotation", key="replace_"+selected_file)
-                if st.button("💾 Save Annotation Mask", disabled=not overwrite):
+                public = os.getenv("ROADMAP_PUBLIC") == "1"
+                overwrite = public or not has_mask or st.checkbox("Replace existing annotation", key="replace_"+selected_file)
+                if st.button("Prepare mask download" if public else "💾 Save Annotation Mask", disabled=not overwrite):
                     if canvas_result.image_data is not None:
                         drawn_data = canvas_result.image_data
                         drawn_mask = (drawn_data[:, :, 0] > 0) | (drawn_data[:, :, 1] > 0) | (drawn_data[:, :, 2] > 0)
@@ -388,14 +389,16 @@ with tab_ann:
                         orig_w, orig_h = pil_img.size
                         full_res_mask = cv2.resize(binary_mask, (orig_w, orig_h), interpolation=cv2.INTER_NEAREST)
                         
-                        os.makedirs(masks_dir, exist_ok=True)
-                        dest_mask_path = os.path.join(masks_dir, f"{base_name}.png")
-                        if not cv2.imwrite(dest_mask_path, full_res_mask):
-                            st.error("Could not write annotation.")
-                            st.stop()
-                        
-                        st.success(f"Successfully saved mask to {dest_mask_path}!")
-                        st.rerun()
+                        if public:
+                            st.download_button("Download mask", cv2.imencode(".png", full_res_mask)[1].tobytes(), f"{base_name}.png", "image/png")
+                        else:
+                            os.makedirs(masks_dir, exist_ok=True)
+                            dest_mask_path = os.path.join(masks_dir, f"{base_name}.png")
+                            if not cv2.imwrite(dest_mask_path, full_res_mask):
+                                st.error("Could not write annotation.")
+                                st.stop()
+                            st.success(f"Successfully saved mask to {dest_mask_path}!")
+                            st.rerun()
 
 # ======================================
 # TAB 3: GIS / GEOJSON EXPORT

@@ -1,10 +1,10 @@
 # Roadmap | Drone road detection and measurement
 
-[Open the measurement demo](https://roadmap-road-measurement.vercel.app/) · [Browser source](web/) · [Streamlit app](app.py)
+[Streamlit app](app.py) · [Cloud entry point](cloud.py)
 
-The aerial imagery did not support reliable 3D reconstruction, so I focused on a measurable question: how much of a frame is road? The browser demo compares campus DJI 0681 with its dataset annotation. It counts white pixels and converts them to estimated area when a scale is supplied. The annotation includes rooftop pixels, a useful example of how false positives affect measurements.
+The aerial imagery did not support reliable 3D reconstruction, so I focused on a measurable question: how much of a frame is road? The app supports uploaded imagery, road masks, calibrated measurements, land classification and GIS exports.
 
-The Vercel demo uses a fixed dataset pair, not inference. For uploads, trained models and GIS tools use the Python setup below. Model weights are not included. To run just the demo, use `cd web`, `npm ci`, then `npm run dev`.
+The three trained models and class mapping are included in `models/`. Use Python 3.11 and `streamlit run cloud.py` for public hosting with downloadable annotations, or `streamlit run app.py` for local dataset editing. The separate `web/` example only measures a fixed annotation.
 
 <div align="center">
 
