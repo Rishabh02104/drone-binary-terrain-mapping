@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roadmap | Drone road measurement</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><b>Roadmap</b><a href="https://github.com/Rishabh02104/drone-binary-terrain-mapping">GitHub ↗</a></header>
+<main>
+<p class="tag">DRONE IMAGERY / CAMPUS DJI 0681</p>
+<h1>Road measurement</h1>
+<div class="workspace">
+<figure>
+<div class="image">
+<img id="photo" src="/campus.webp" alt="Aerial view of campus roads">
+<img id="mask" src="/campus-mask.png" alt="Dataset road mask">
+<div id="divider"></div>
+<input aria-label="Compare photograph and mask" id="split" type="range" min="0" max="100" value="63">
+</div>
+<figcaption><span>Aerial photograph</span><span>Dataset mask</span></figcaption>
+</figure>
+<section>
+<h2>Mask coverage</h2>
+<output id="coverage">Loading</output>
+<p id="count"></p>
+<label for="scale">Ground scale (cm per pixel)</label>
+<input type="number" min="0" step="any" id="scale" placeholder="Enter known scale">
+<h2>Estimated area</h2><output id="area" aria-live="polite">Scale required</output>
+</section>
+</div>
+<article><h2>What the mask misses</h2>
+<p>The white region includes part of a rooftop near the bottom of the frame. That inflates the estimated road area. This is a dataset annotation, not a live model prediction.</p>
+<p>Area equals the number of white pixels multiplied by the squared ground scale. Use the scale of the displayed 1300 × 731 image, not the full-resolution camera frame. The estimate assumes uniform scale and level terrain.</p>
+<a href="https://rishavendra-os.vercel.app/">Rishavendra Sharma ↗</a></article>
+</main>
+<script type="module" src="/main.ts"></script>
+</body></html>

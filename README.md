@@ -1,3 +1,11 @@
+# Roadmap | Drone road detection and measurement
+
+[Open the measurement demo](https://roadmap-road-measurement.vercel.app/) · [Browser source](web/) · [Streamlit app](app.py)
+
+The aerial imagery did not support reliable 3D reconstruction, so I focused on a measurable question: how much of a frame is road? The browser demo compares campus DJI 0681 with its dataset annotation. It counts white pixels and converts them to estimated area when a scale is supplied. The annotation includes rooftop pixels, a useful example of how false positives affect measurements.
+
+The Vercel demo uses a fixed dataset pair, not inference. For uploads, trained models and GIS tools use the Python setup below. Model weights are not included. To run just the demo, use `cd web`, `npm ci`, then `npm run dev`.
+
 <div align="center">
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:FF6B35,100:080808&height=180&section=header&text=DRONE%20MAPPING&fontSize=50&fontColor=FF6B35&fontAlignY=55&animation=fadeIn&desc=TERRAIN+MAPPING++INFRASTRUCTURE+ANALYSIS+PIPELINE&descSize=11&descAlignY=78&descColor=ffffff" />
@@ -162,7 +170,9 @@ python evaluate_test_image.py
 | **Centerline Length** | $26.46\text{ m}$ | **$66.75\text{ m}$** *(Continuous path)* |
 | **Average Road Width** | $25.12\text{ m}$ | **$23.57\text{ m}$** *(Smooth edges)* |
 | **Total Road Area** | $664.63\text{ m}^2$ | **$1573.59\text{ m}^2$** |
-| **Visual Quality** | Blocky/Noisy | **Pixel-Perfect Contour** |
+| **Visual observation** | Blocky edges | Smoother contour |
+
+These are two estimates on one crop, not ground-truth accuracy measurements.
 
 <img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11e8-908a-139a6edaec5c.gif" />
 

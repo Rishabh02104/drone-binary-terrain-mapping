@@ -1,0 +1,6 @@
+{
+ "name":"roadmap-measurement",
+ "private":true,
+ "scripts":{"dev":"vite","build":"tsc --noEmit --target es2022 --strict main.ts && vite build"},
+ "devDependencies":{"vite":"^7.3.0","typescript":"^5.9.3"}
+}
