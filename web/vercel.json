@@ -1,0 +1,9 @@
+{
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "destination": "https://roadmap-road-measurement.streamlit.app/",
+      "permanent": false
+    }
+  ]
+}
